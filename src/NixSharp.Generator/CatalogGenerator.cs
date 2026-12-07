@@ -44,7 +44,7 @@ public static class CatalogGenerator
     public static string Render(CatalogMetadata metadata)
     {
         var root = new Node();
-        foreach (var option in metadata.Options.Where(option => Types.ContainsKey(option.Type)))
+        foreach (var option in metadata.Options.Where(option => TypeFor(option.Type) is not null))
         {
             var node = root;
             foreach (var segment in option.Path)
@@ -116,7 +116,7 @@ public static class CatalogGenerator
 
     private static void WriteOption(StringBuilder source, string indent, string name, OptionMetadata option)
     {
-        var (type, factory) = Types[option.Type];
+        var (type, factory) = TypeFor(option.Type)!.Value;
         var path = string.Join('.', option.Path);
         WriteSummary(source, indent, string.IsNullOrWhiteSpace(option.Description)
             ? path
@@ -160,6 +160,18 @@ public static class CatalogGenerator
     }
 
     private static string Literal(string value) => JsonSerializer.Serialize(value);
+
+    private static (string Type, string Factory)? TypeFor(string description)
+    {
+        if (Types.TryGetValue(description, out var type)) return type;
+        if (description.StartsWith("string matching the pattern ", StringComparison.Ordinal))
+            return Types["string"];
+        if (description.StartsWith("16 bit unsigned integer; ", StringComparison.Ordinal))
+            return Types["16 bit unsigned integer"];
+        if (description.StartsWith("list of 16 bit unsigned integer; ", StringComparison.Ordinal))
+            return Types["list of 16 bit unsigned integer"];
+        return null;
+    }
 
     private sealed class Node
     {

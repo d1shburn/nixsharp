@@ -14,7 +14,8 @@ internal static class Cli
           build TARGET [--home] [--flake DIRECTORY]
           rebuild TARGET [--home] [--flake DIRECTORY] [--switch]
           sdk NIXPKGS_REF SYSTEM [--home-manager HOME_REF] [--output FILE]
-          sdk SYSTEM --flake DIRECTORY [--home] [--configuration TARGET] [--nixos-home HOST] [--output FILE]
+          sdk SYSTEM --flake DIRECTORY [--home] [--configuration TARGET] [--output FILE]
+          sdk SYSTEM --flake DIRECTORY --nixos-home HOST --user USER [--output FILE]
 
         For build and rebuild, TARGET is a NixOS host or, with --home, a standalone
         Home Manager profile. Rebuild uses the native tool and activates only with --switch.
@@ -40,7 +41,8 @@ internal static class Cli
                 "build" => await Build(Parse(args[1..], options: ["--flake"], flags: ["--home"])),
                 "rebuild" => await Rebuild(Parse(args[1..], options: ["--flake"], flags: ["--switch", "--home"])),
                 "sdk" => await GenerateSdk(Parse(args[1..],
-                    options: ["--output", "--flake", "--home-manager", "--configuration", "--nixos-home"], flags: ["--home"])),
+                    options: ["--output", "--flake", "--home-manager", "--configuration", "--nixos-home", "--user"],
+                    flags: ["--home"])),
                 _ => throw new ArgumentException($"Unknown command '{args[0]}'. Run nixsharp --help.")
             };
         }
@@ -211,11 +213,14 @@ internal static class Cli
             "sdk NIXPKGS_REF SYSTEM or sdk SYSTEM --flake DIRECTORY");
         var configuration = args.Optional("--configuration");
         var nixosHome = args.Optional("--nixos-home");
+        var homeUser = args.Optional("--user");
         var homeRef = args.Optional("--home-manager");
         if (!fromConfig && (configuration is not null || nixosHome is not null)
             || fromConfig && homeRef is not null
             || nixosHome is not null && configuration is not null)
             throw new ArgumentException("Use --configuration or --nixos-home with --flake. Use --home-manager with an explicit Nixpkgs reference.");
+        if ((nixosHome is null) != (homeUser is null))
+            throw new ArgumentException("Select the integrated Home Manager configuration with --nixos-home HOST --user USER.");
         if (!fromConfig && args.Has("--home") && homeRef is null)
             throw new ArgumentException("Provide --home-manager with an immutable Home Manager reference.");
 
@@ -247,6 +252,7 @@ internal static class Cli
             Nix.Bind("homeRef", homeRef is null ? Nix.Null : Nix.String(homeRef)),
             Nix.Bind("configuration", configuration is null ? Nix.Null : Nix.String(configuration)),
             Nix.Bind("nixosHome", nixosHome is null ? Nix.Null : Nix.String(nixosHome)),
+            Nix.Bind("homeUser", homeUser is null ? Nix.Null : Nix.String(homeUser)),
             Nix.Bind("system", Nix.String(args.Positionals[^1]))));
         using var json = new StringWriter();
         var code = await RunNix(["eval", "--json", "--expr", Nix.Render(expression)], json);
