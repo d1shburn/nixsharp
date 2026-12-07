@@ -1,0 +1,288 @@
+using System.Diagnostics;
+using System.Text.Json;
+using NixSharp;
+using NixSharp.Generator;
+
+var tests = new List<(string Name, Action Run)>
+{
+    ("Rendering is deterministic", DeterministicRendering),
+    ("Attribute collisions are diagnosed", AttributeCollisions),
+    ("Metadata produces typed, documented C# members", Catalog)
+};
+
+if (args.Contains("--nix"))
+    tests.Add(("Native expressions evaluate with Nix", NativeExpressions));
+if (args.Contains("--integration"))
+    tests.Add(("NixOS and Home Manager evaluate generated modules", SystemIntegration));
+
+var failed = 0;
+foreach (var (name, run) in tests)
+{
+    try
+    {
+        run();
+        Console.WriteLine($"PASS {name}");
+    }
+    catch (Exception error)
+    {
+        failed++;
+        Console.Error.WriteLine($"FAIL {name}\n{error}");
+    }
+}
+
+Console.WriteLine($"{tests.Count - failed}/{tests.Count} passed");
+return failed == 0 ? 0 : 1;
+
+static void DeterministicRendering()
+{
+    var a = new NixBinding(["nested", "a.b"], Nix.String("one"));
+    var b = Nix.Bind("else", Nix.Int(-2));
+    var expected = """
+        {
+          "else" = (-2);
+          nested."a.b" = "one";
+        }
+        """.ReplaceLineEndings("\n") + "\n";
+    Equal(expected, Nix.Render(Nix.Attrs(a, b)));
+    Equal(expected, Nix.Render(Nix.Attrs(b, a)));
+
+    var option = NixOs.Networking.HostName;
+    var module = new NixModule().Import("configuration.nix").Set(option, "test");
+    var snapshot = module.Expression();
+    module.Set(NixOs.System.StateVersion, "26.05");
+    Contains("imports = [\n    ./configuration.nix", Nix.Render(snapshot));
+    Equal(false, Nix.Render(snapshot).Contains("stateVersion", StringComparison.Ordinal));
+}
+
+static void AttributeCollisions()
+{
+    var option = NixOs.Networking.HostName;
+    try
+    {
+        _ = new NixModule().Set(option, "one").Set(option, "two").Expression();
+        throw new Exception("Expected a duplicate definition error.");
+    }
+    catch (ArgumentException error)
+    {
+        Contains("networking.hostName", error.Message);
+    }
+
+    try
+    {
+        _ = Nix.Attrs(Nix.Bind("a", Nix.Attrs()), new NixBinding(["a", "b"], Nix.Bool(true)));
+        throw new Exception("Expected an overlapping definition error.");
+    }
+    catch (ArgumentException error)
+    {
+        Contains("overlaps", error.Message);
+    }
+}
+
+static void Catalog()
+{
+    var metadata = CatalogGenerator.ReadMetadata("""
+        {
+          "system":"x86_64-linux", "narHash":"sha256-example", "revision":"abc", "version":"26.05",
+          "options":[
+            {"path":["nested","read-only"],"type":"boolean","description":"An <option> & setting."},
+            {"path":["nested","read_only"],"type":"package","description":""},
+            {"path":["nested","read-only","path"],"type":"string matching the pattern [a-z]+","description":"Child"},
+            {"path":["other"],"type":"attribute set","description":"Unsupported"}
+          ],
+          "packages":["git","foo+bar","foo-bar"]
+        }
+        """);
+    var source = CatalogGenerator.Render(metadata);
+    Equal(source, CatalogGenerator.Render(metadata with
+    {
+        Options = metadata.Options.Reverse().ToArray(),
+        Packages = metadata.Packages.Reverse().ToArray()
+    }));
+    Contains("An &lt;option&gt; &amp; setting.", source);
+    Contains("Option<bool> Value", source);
+    Contains("Option<global::NixSharp.Package> ReadOnly2", source);
+    Contains("Package FooBar2", source);
+    Contains("Option<string> Path", source);
+    Equal(false, source.Contains("Unsupported", StringComparison.Ordinal));
+    var homeSource = CatalogGenerator.Render(metadata with { Mode = "home", HomeNarHash = "sha256-home" });
+    Contains("class HomeOptions", homeSource);
+    Contains("class HomePackages", homeSource);
+    Contains("Home Manager source hash: sha256-home", homeSource);
+}
+
+static void NativeExpressions()
+{
+    using var workspace = new Workspace();
+    const string literal = "literal ${builtins.abort \"bad\"} \\\r\n\tü";
+    workspace.Write("file with spaces.nix", "42");
+    workspace.Write("fixture.nix", Nix.Render(Nix.Attrs(
+        Nix.Bind("if", Nix.String(literal)),
+        Nix.Bind("arithmetic", Nix.List(Nix.Int(-1), Nix.Int(long.MinValue))),
+        Nix.Bind("branch", Nix.If(Nix.Bool(true), Nix.String("selected"), Nix.Raw("throw \"bad\""))),
+        Nix.Bind("function", Nix.Apply(Nix.Lambda("value", Nix.Var("value")), Nix.Int(7))),
+        Nix.Bind("file", Nix.Import("file with spaces.nix")),
+        Nix.Bind("native", Nix.Raw("1 + 2 # trailing comment")),
+        Nix.Bind("selected", Nix.Select(Nix.Attrs(Nix.Bind("a.b", Nix.Bool(true))), "a.b")))));
+    using var evaluation = JsonDocument.Parse(workspace.Nix("eval", "--json", "--file", "fixture.nix"));
+    var result = evaluation.RootElement;
+    Equal(literal, result.GetProperty("if").GetString());
+    Equal(-1L, result.GetProperty("arithmetic")[0].GetInt64());
+    Equal(long.MinValue, result.GetProperty("arithmetic")[1].GetInt64());
+    Equal("selected", result.GetProperty("branch").GetString());
+    Equal(7, result.GetProperty("function").GetInt32());
+    Equal(42, result.GetProperty("file").GetInt32());
+    Equal(3, result.GetProperty("native").GetInt32());
+    Equal(true, result.GetProperty("selected").GetBoolean());
+}
+
+static void SystemIntegration()
+{
+    using var workspace = new Workspace();
+    workspace.Write("native module.nix", """
+        { lib, pkgs, ... }:
+        {
+          boot.isContainer = true;
+          system.stateVersion = "26.05";
+          users.users.alex.isNormalUser = true;
+          networking.hostName = "native-host";
+          networking.useDHCP = lib.mkDefault false;
+          environment.systemPackages = [ pkgs.hello ];
+        }
+        """);
+    var hostName = NixOs.Networking.HostName;
+    var dhcp = NixOs.Networking.UseDhcp;
+    var ssh = NixOs.Services.OpenSsh.Enable;
+    var custom = OptionTypes.Bool("nixsharpTest", "enable");
+    var symbolicName = OptionTypes.String("nixsharpTest", "name");
+    var customHomeOption = OptionTypes.Bool("nixsharpHomeTest", "enable");
+    var customUserOption = OptionTypes.Bool("nixsharpUserTest", "enable");
+    var customHomeModule = new NixModule()
+        .DeclareOptions(Nix.Attrs(new NixBinding(customHomeOption.Path, Nix.Raw("lib.mkEnableOption \"NixSharp home test\""))));
+    var user = new NixModule()
+        .DeclareOptions(Nix.Attrs(new NixBinding(customUserOption.Path, Nix.Raw("lib.mkEnableOption \"NixSharp user test\""))))
+        .Set(customUserOption, true)
+        .Set(Home.StateVersion, "26.05")
+        .Set(Home.GitEnabled, true)
+        .SetNative(["home", "sessionVariables", "NIXSHARP_TEST"], Nix.Raw("if inputs ? nixpkgs then \"yes\" else \"no\""));
+    var host = new NixModule()
+        .Import("native module.nix")
+        .DeclareOptions(Nix.Attrs(
+            new NixBinding(["nixsharpTest", "enable"], Nix.Raw("lib.mkEnableOption \"NixSharp test\"")),
+            new NixBinding(["nixsharpTest", "name"], Nix.Raw("lib.mkOption { type = lib.types.str; }"))))
+        .Set(custom, true)
+        .Set(hostName, hostName.Value("ignored-by-native").Default())
+        .Set(dhcp, dhcp.Value(true).Override(70))
+        .Configure(NixModule.MkMerge(dhcp.Define(dhcp.Value(false).Override(80)),
+            ssh.Define(ssh.Value(false).Default())))
+        .ConfigureWhen(custom.Reference, ssh.Define(ssh.Value(true).Force()))
+        .Set(symbolicName, hostName.Reference)
+        .Overlay(Nix.Lambda("final", Nix.Lambda("prev",
+            Nix.Attrs(Nix.Bind("nixsharpHello", Nix.Select(Nix.Var("prev"), "hello"))))))
+        .Set(NixOs.Environment.SystemPackages, [Package.From("nixsharpHello")])
+        .SetNative(["home-manager", "sharedModules"], Nix.List(customHomeModule.Expression()))
+        .HomeUser("alex", user);
+
+    var second = new NixModule().Import("native module.nix")
+        .Set(hostName, hostName.Value("second-host").Force());
+    var standalone = new NixModule()
+        .Import(customHomeModule.Expression())
+        .Set(Home.UserName, "alex")
+        .Set(Home.HomeDirectory, "/home/alex")
+        .Set(Home.StateVersion, "26.05")
+        .Set(customHomeOption, true);
+    var nixpkgs = Environment.GetEnvironmentVariable("NIXSHARP_TEST_NIXPKGS")
+        ?? "github:NixOS/nixpkgs/d57af924f160a5084293c71c2043f058bd1cdb60";
+    var homeManager = Environment.GetEnvironmentVariable("NIXSHARP_TEST_HOME_MANAGER")
+        ?? "github:nix-community/home-manager/fd0956c99c41ae3c13a73a638f1f7e963aebc4ab";
+    var flake = new NixFlake(nixpkgs).WithHomeManager(homeManager)
+        .AddHost("first", "x86_64-linux", host, homeManager: true)
+        .AddHost("second", "x86_64-linux", second)
+        .AddHome("alex@standalone", "x86_64-linux", standalone);
+    workspace.Write("flake.nix", Nix.Render(flake.Expression()));
+    workspace.Nix("flake", "check", "--no-build", "--all-systems", "path:.");
+
+    var config = "path:.#nixosConfigurations.first.config.";
+    Equal("native-host", workspace.Nix("eval", "--raw", config + "nixsharpTest.name"));
+    Equal(true, JsonSerializer.Deserialize<bool>(workspace.Nix("eval", "--json", config + "services.openssh.enable")));
+    Equal(true, JsonSerializer.Deserialize<bool>(workspace.Nix("eval", "--json", config + "networking.useDHCP")));
+    Equal(true, JsonSerializer.Deserialize<bool>(workspace.Nix("eval", "--json", config + "home-manager.users.alex.programs.git.enable")));
+    Equal("yes", workspace.Nix("eval", "--raw", config + "home-manager.users.alex.home.sessionVariables.NIXSHARP_TEST"));
+    Equal("second-host", workspace.Nix("eval", "--raw", "path:.#nixosConfigurations.second.config.networking.hostName"));
+    var homeConfig = "path:.#homeConfigurations.\"alex@standalone\".config.";
+    Equal("alex", workspace.Nix("eval", "--raw", homeConfig + "home.username"));
+    Equal(true, JsonSerializer.Deserialize<bool>(workspace.Nix("eval", "--json", homeConfig + "nixsharpHomeTest.enable")));
+
+    using var metadata = JsonDocument.Parse(workspace.Nix("flake", "metadata", "--no-update-lock-file", "--json", "path:."));
+    var flakeRef = metadata.RootElement.GetProperty("url").GetString()!;
+    AssertCatalog(home: false, "first", null, "nixsharpTest", "NixSharp test");
+    AssertCatalog(home: true, "alex@standalone", null, "nixsharpHomeTest", "NixSharp home test");
+    AssertCatalog(home: true, null, "first", "nixsharpUserTest", "NixSharp user test");
+
+    void AssertCatalog(bool home, string? configuration, string? nixosHome, string group, string description)
+    {
+        var expression = Nix.Apply(Nix.Raw(CatalogGenerator.MetadataExpression()), Nix.Attrs(
+            Nix.Bind("flakeRef", Nix.String(flakeRef)),
+            Nix.Bind("system", Nix.String("x86_64-linux")),
+            Nix.Bind("fromConfig", Nix.Bool(true)),
+            Nix.Bind("home", Nix.Bool(home)),
+            Nix.Bind("configuration", configuration is null ? Nix.Null : Nix.String(configuration)),
+            Nix.Bind("nixosHome", nixosHome is null ? Nix.Null : Nix.String(nixosHome)),
+            Nix.Bind("homeUser", nixosHome is null ? Nix.Null : Nix.String("alex"))));
+        var catalog = CatalogGenerator.ReadMetadata(workspace.Nix("eval", "--json", "--expr", Nix.Render(expression)));
+        var option = catalog.Options.SingleOrDefault(option => option.Path.SequenceEqual([group, "enable"]))
+            ?? throw new Exception($"Missing catalog option '{group}.enable'. Similar paths: " +
+                string.Join(", ", catalog.Options.Where(option => option.Path.Contains(group))
+                    .Select(option => string.Join('.', option.Path))));
+        if (nixosHome is not null && !catalog.Options.Any(entry => entry.Path.SequenceEqual(customHomeOption.Path)))
+            throw new Exception("Missing integrated Home Manager option declared in sharedModules.");
+        Equal("boolean", option.Type);
+        Contains(description, option.Description);
+        var source = CatalogGenerator.Render(catalog);
+        Contains("Option<bool> Enable", source);
+        Contains(home ? "class HomeOptions" : "class Options", source);
+    }
+}
+
+static void Equal<T>(T expected, T actual)
+{
+    if (!EqualityComparer<T>.Default.Equals(expected, actual))
+        throw new Exception($"Expected '{expected}', got '{actual}'.");
+}
+
+static void Contains(string expected, string actual)
+{
+    if (!actual.Contains(expected, StringComparison.Ordinal))
+        throw new Exception($"Expected output to contain '{expected}'.");
+}
+
+sealed class Workspace : IDisposable
+{
+    private readonly string path = Directory.CreateTempSubdirectory("nixsharp-tests-").FullName;
+
+    public void Write(string file, string content) => File.WriteAllText(Path.Combine(path, file), content);
+
+    public string Nix(params string[] arguments)
+    {
+        var startInfo = new ProcessStartInfo("nix")
+        {
+            WorkingDirectory = path,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false
+        };
+        foreach (var argument in new[] { "--extra-experimental-features", "nix-command flakes" }.Concat(arguments))
+            startInfo.ArgumentList.Add(argument);
+
+        using var process = Process.Start(startInfo) ?? throw new Exception("Could not start Nix.");
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        process.WaitForExit();
+        if (process.ExitCode != 0)
+            throw new Exception($"nix {string.Join(' ', arguments)} exited with {process.ExitCode}\n"
+                + stderr.GetAwaiter().GetResult());
+
+        return stdout.GetAwaiter().GetResult();
+    }
+
+    public void Dispose() => Directory.Delete(path, recursive: true);
+}

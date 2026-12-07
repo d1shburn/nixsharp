@@ -1,0 +1,14 @@
+<Solution>
+  <Folder Name="/examples/">
+    <Project Path="examples/ExistingModule/ExistingModule.csproj" />
+    <Project Path="examples/Workstations/Workstations.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/NixSharp.Cli/NixSharp.Cli.csproj" />
+    <Project Path="src/NixSharp.Generator/NixSharp.Generator.csproj" />
+    <Project Path="src/NixSharp/NixSharp.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/NixSharp.Tests/NixSharp.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -4,3 +4,5 @@
 artifacts/
 result
 result-*
+/examples/Workstations/flake.nix
+/examples/ExistingModule/nixsharp.nix
