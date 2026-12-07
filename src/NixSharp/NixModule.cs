@@ -15,7 +15,24 @@ public sealed class NixModule
     private readonly List<NixExpr> imports = [];
     private readonly List<NixBinding> definitions = [];
     private readonly List<NixExpr> fragments = [];
+    private readonly SortedSet<string> arguments = new(StringComparer.Ordinal)
+        { "config", "inputs", "lib", "pkgs" };
     private NixExpr? declaredOptions;
+
+    /// <summary>Declare a module argument and reference it at evaluation time.</summary>
+    public NixExpr Argument(string name)
+    {
+        var reference = Nix.Var(name);
+        arguments.Add(name);
+        return reference;
+    }
+
+    /// <summary>Provide a lazy argument through <c>_module.args</c> after imports are resolved.</summary>
+    public NixModule ProvideArgument(string name, NixExpr value)
+    {
+        _ = Nix.Var(name);
+        return SetNative(["_module", "args", name], value);
+    }
 
     public NixModule Set<T>(Option<T> option, T value) => Set(option, option.Value(value));
 
@@ -71,7 +88,7 @@ public sealed class NixModule
         if (imports.Count > 0) bindings.Add(Nix.Bind("imports", Nix.List(imports)));
         if (declaredOptions is not null) bindings.Add(Nix.Bind("options", declaredOptions));
         bindings.Add(Nix.Bind("config", fragments.Count == 0 ? config : MkMerge(fragments.Prepend(config))));
-        return Nix.Lambda(["config", "inputs", "lib", "pkgs"], Nix.Attrs(bindings), variadic: true);
+        return Nix.Lambda(arguments, Nix.Attrs(bindings), variadic: true);
     }
 
     public static NixExpr MkIf(NixExpr condition, NixExpr fragment) =>

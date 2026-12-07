@@ -42,13 +42,13 @@ Use `home.packages` for the same package in a Home Manager module. For Home Mana
 Install the CLI globally.
 
 ```sh
-dotnet tool install --global NixSharp.Cli --version 0.1.0
+dotnet tool install --global NixSharp.Cli --version 0.2.0
 ```
 
 For an existing .NET project, add the SDK directly.
 
 ```sh
-dotnet package add NixSharp --version 0.1.0
+dotnet package add NixSharp --version 0.2.0
 ```
 
 > [!NOTE]
@@ -95,6 +95,18 @@ After locking the flake inputs, run this from your configuration project. The re
 nixsharp sdk x86_64-linux --flake .
 ```
 
+The catalog uses C# nullable types for supported Nix `nullOr` options and validates literal integer bounds when they are known. Keyed submodule entries take a string key, including keys such as mount paths and usernames. Nix merges string definitions using the option's original rules.
+
+```csharp
+using NixSharp;
+using NixSharp.Generated;
+
+var limit = Options.Boot.Loader.SystemdBoot.ConfigurationLimit;
+var module = new NixModule()
+    .Set(limit, limit.Value(null))
+    .Set(Options.FileSystems.Entry.Options("/"), ["noatime"]);
+```
+
 > [!TIP]
 > Use `--home` for a Home Manager catalog when the flake has a `home-manager` input. Use `--configuration` to include options from the named host or standalone profile. For an integrated Home Manager user, use `--nixos-home HOST --user USER`.
 
@@ -103,3 +115,21 @@ nixsharp sdk x86_64-linux --flake .
 Use `nixsharp init --home` for a standalone profile. The [Workstations example](https://github.com/d1shburn/nixsharp/blob/main/examples/Workstations/Program.cs) combines standalone and integrated Home Manager in a multi-host flake.
 
 To adopt NixSharp incrementally, use `nixsharp init --module` and generate with `nixsharp generate --output nixsharp.nix`. Add the generated file to your existing NixOS module's `imports`, as shown in the [ExistingModule example](https://github.com/d1shburn/nixsharp/blob/main/examples/ExistingModule/configuration.nix).
+
+### Pass a source input to a module
+
+`SourceInput` emits `flake = false`. Declare a module argument with `module.Argument("assets")` and pass its value via the host's `specialArgs`.
+
+```csharp
+var assets = module.Argument("assets");
+var assetsPath = OptionTypes.String("environment", "variables", "APP_ASSETS");
+module.Set(assetsPath, assetsPath.Expression(
+    Nix.Apply(Nix.Var("toString"), Nix.Select(assets, "outPath"))));
+
+var flake = new NixFlake("github:NixOS/nixpkgs/nixos-26.05")
+    .SourceInput("assets", "path:./assets")
+    .AddHost("starter", "x86_64-linux", module,
+        specialArgs: [Nix.Bind("assets", Nix.Select(NixScope.Inputs, "assets"))]);
+```
+
+Use `homeSpecialArgs` for integrated Home Manager and `extraSpecialArgs` with `AddHome` for standalone profiles. Use `ProvideArgument` for lazy `_module.args` values that are needed after imports are resolved.

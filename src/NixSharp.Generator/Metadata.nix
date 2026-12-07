@@ -56,7 +56,7 @@ let
       else "";
   }) (builtins.filter (option:
     option.visible && !option.internal && !option.readOnly
-    && !(builtins.any (segment: segment == "*" || lib.hasPrefix "<" segment) (optionPath option))
+    && !(builtins.any (segment: segment == "*" || segment == "<function body>") (optionPath option))
   ) documented);
   packages = builtins.filter (name:
     let probe = builtins.tryEval (lib.isDerivation pkgs.${name});

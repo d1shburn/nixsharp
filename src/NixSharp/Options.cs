@@ -47,8 +47,51 @@ public static class OptionTypes
 {
     public static Option<bool> Bool(params string[] path) => new(path, Nix.Bool);
     public static Option<string> String(params string[] path) => new(path, Nix.String);
+    public static Option<string> NonEmptyString(params string[] path) => new(path, value =>
+    {
+        ArgumentException.ThrowIfNullOrEmpty(value);
+        return Nix.String(value);
+    });
     public static Option<long> Int(params string[] path) => new(path, Nix.Int);
     public static Option<ushort> UInt16(params string[] path) => new(path, value => Nix.Int(value));
+
+    /// <summary>A signed integer with inclusive bounds.</summary>
+    public static Option<long> IntRange(long minimum, long maximum, params string[] path)
+    {
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(minimum, maximum);
+        return new(path, value =>
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, minimum);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(value, maximum);
+            return Nix.Int(value);
+        });
+    }
+
+    /// <summary>Allow a value type option to emit native Nix null.</summary>
+    public static Option<T?> NullableValue<T>(Option<T> option) where T : struct =>
+        new(option.Path, value => value.HasValue ? option.Value(value.Value).Expression : Nix.Null);
+
+    /// <summary>Allow a reference type option to emit native Nix null.</summary>
+    public static Option<T?> NullableReference<T>(Option<T> option) where T : class =>
+        new(option.Path, value => value is null ? Nix.Null : option.Value(value).Expression);
+
+    /// <summary>An attribute set whose values use the given option's encoder.</summary>
+    public static Option<IReadOnlyDictionary<string, T>> Attrs<T>(Option<T> element) =>
+        new(element.Path, values => Nix.Attrs(values.Select(pair =>
+            Nix.Bind(pair.Key, element.Value(pair.Value).Expression))));
+
+    /// <summary>A list whose elements use the given option's encoder.</summary>
+    public static Option<IReadOnlyList<T>> ListOf<T>(Option<T> element) =>
+        new(element.Path, values => Nix.List(values.Select(value => element.Value(value).Expression)));
+
+    /// <summary>A list with at least one element.</summary>
+    public static Option<IReadOnlyList<T>> NonEmptyListOf<T>(Option<T> element) =>
+        new(element.Path, values =>
+        {
+            ArgumentNullException.ThrowIfNull(values);
+            if (values.Count == 0) throw new ArgumentException("Expected a non-empty list.", nameof(values));
+            return Nix.List(values.Select(value => element.Value(value).Expression));
+        });
 
     /// <summary>An absolute path supplied as a Nix string.</summary>
     public static Option<string> AbsolutePath(params string[] path) => new(path, value =>
