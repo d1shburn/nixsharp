@@ -5,8 +5,10 @@
     <PackageId>NixSharp.Cli</PackageId>
     <ToolCommandName>nixsharp</ToolCommandName>
     <Description>CLI for generating, checking, and building NixSharp configurations.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
     <ProjectReference Include="../NixSharp/NixSharp.csproj" />
     <ProjectReference Include="../NixSharp.Generator/NixSharp.Generator.csproj" />
   </ItemGroup>
