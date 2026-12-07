@@ -65,50 +65,41 @@ nixsharp generate
 nixsharp check
 ```
 
-This `Program.cs` installs Git when the merged NixOS configuration enables SSH.
-
-```csharp
-using NixSharp;
-
-var ssh = NixOs.Services.OpenSsh.Enable;
-var module = new NixModule()
-    .Set(NixOs.Networking.HostName, "starter")
-    .Set(NixOs.System.StateVersion, "26.05")
-    .SetNative(["boot", "isContainer"], Nix.Bool(true))
-    .Set(ssh, ssh.Value(true).Default())
-    .ConfigureWhen(ssh.Reference,
-        NixOs.Environment.SystemPackages.Define([Package.From("git")]));
-
-var flake = new NixFlake("github:NixOS/nixpkgs/nixos-26.05")
-    .AddHost("starter", "x86_64-linux", module);
-NixOutput.Write(args, flake.Expression());
-```
-
 > [!IMPORTANT]
 > The starter flake targets a container. On a physical host, import its hardware and boot configuration, remove the container setting, and preserve the host's existing state version.
 
 ### Generate typed options
 
-After locking the flake inputs, run this from your configuration project. The resulting `Nixpkgs.g.cs` exposes `NixSharp.Generated.Options` and `Packages`.
+After locking the flake inputs, run this from your configuration project. The catalog exposes `NixOsConfiguration`, `Options`, and `Packages` in `NixSharp.Generated`.
 
 ```sh
 nixsharp sdk x86_64-linux --flake .
 ```
 
-The catalog uses C# nullable types for supported Nix `nullOr` options and validates literal integer bounds when they are known. Keyed submodule entries take a string key, including keys such as mount paths and usernames. Nix merges string definitions using the option's original rules.
-
 ```csharp
 using NixSharp;
 using NixSharp.Generated;
 
-var limit = Options.Boot.Loader.SystemdBoot.ConfigurationLimit;
-var module = new NixModule()
-    .Set(limit, limit.Value(null))
-    .Set(Options.FileSystems.Entry.Options("/"), ["noatime"]);
+var common = NixOsConfiguration.Define(config =>
+{
+    config.Environment.SystemPackages = [Packages.Git];
+    config.Services.OpenSsh.Enable = true;
+});
+
+var host = NixOsConfiguration.Define(config =>
+{
+    config.Module.Import(common);
+    config.Networking.HostName = "workstation";
+    config.Users.Accounts["alex"].IsNormalUser = true;
+    config.FileSystems["/"].Options = ["noatime"];
+    config.Boot.Loader.SystemdBoot.ConfigurationLimit = null;
+});
 ```
 
+Repeated assignment updates a value within the same C# module. Imported modules remain separate definitions and Nix merges them normally. Use `config.Module` with `Options` for priorities, deferred values, and native expressions. Existing Fluent code can keep using the same descriptors.
+
 > [!TIP]
-> Use `--home` for a Home Manager catalog when the flake has a `home-manager` input. Use `--configuration` to include options from the named host or standalone profile. For an integrated Home Manager user, use `--nixos-home HOST --user USER`.
+> Use `--home` to generate `HomeConfiguration` from a flake with a `home-manager` input. Select `--configuration` to include options from a named host or standalone profile, or use `--nixos-home HOST --user USER` for an integrated user.
 
 ### Use Home Manager or an existing NixOS configuration
 

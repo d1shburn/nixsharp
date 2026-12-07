@@ -8,6 +8,7 @@ var tests = new List<(string Name, Action Run)>
     ("Rendering is deterministic", DeterministicRendering),
     ("Attribute collisions are diagnosed", AttributeCollisions),
     ("Metadata produces typed, documented C# members", Catalog),
+    ("Property assignments compose independent module snapshots", PropertyAssignments),
     ("Option encoders preserve null and validate bounds", TypedOptions)
 };
 
@@ -93,7 +94,10 @@ static void Catalog()
             {"path":["label"],"type":"null or string without spaces","description":""},
             {"path":["lines"],"type":"strings concatenated with \"\\n\"","description":""},
             {"path":["dictionary"],"type":"attribute set of (null or boolean)","description":""},
+            {"path":["fallback","<id>"],"type":"boolean","description":""},
+            {"path":["fallback","<name>"],"type":"boolean","description":""},
             {"path":["users","<name>","enable"],"type":"boolean","description":""},
+            {"path":["users","users","<name>","isNormalUser"],"type":"boolean","description":""},
             {"path":["groups","<id>","members","<name>","limit"],"type":"positive integer, meaning >0","description":""},
             {"path":["fileSystems","<name>","options"],"type":"non-empty (list of string (with check: non-empty))","description":""},
             {"path":["list","*","enable"],"type":"boolean","description":"Unsupported list index"},
@@ -119,6 +123,12 @@ static void Catalog()
     Contains("Option<string> Lines", source);
     Contains("Option<bool?> At(string key)", source);
     Contains("Option<bool> Enable(string key)", source);
+    Contains("class NixOsConfiguration", source);
+    Contains("public AccountsSection Accounts", source);
+    Contains("this[string key1] => new(module, key1)", source);
+    Contains("module.Assign(global::NixSharp.Generated.Options.Users.Users2.Entry.IsNormalUser(key1), value)", source);
+    Contains("public bool? this[string key1] { set =>", source);
+    Contains("public void SetByName(string key1, bool value)", source);
     Contains("Limit(string key, string key2)", source);
     Contains("\"groups\", key, \"members\", key2, \"limit\"", source);
     Contains("Options(string key) => global::NixSharp.OptionTypes.NonEmptyListOf(global::NixSharp.OptionTypes.NonEmptyString(\"fileSystems\", key, \"options\"))", source);
@@ -127,6 +137,21 @@ static void Catalog()
     Contains("class HomeOptions", homeSource);
     Contains("class HomePackages", homeSource);
     Contains("Home Manager source hash: sha256-home", homeSource);
+}
+
+static void PropertyAssignments()
+{
+    var child = new NixModule();
+    child.Assign(NixOs.Networking.HostName, "first");
+    child.Assign(NixOs.Networking.HostName, "second");
+    var host = new NixModule().Import(child);
+    child.Assign(NixOs.Networking.HostName, "third");
+
+    var rendered = Nix.Render(host.Expression());
+    Contains("networking.hostName = \"second\";", rendered);
+    Equal(false, rendered.Contains("\"first\"", StringComparison.Ordinal));
+    Equal(false, rendered.Contains("\"third\"", StringComparison.Ordinal));
+    Contains("networking.hostName = \"third\";", Nix.Render(child.Expression()));
 }
 
 static void TypedOptions()

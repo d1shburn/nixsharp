@@ -14,6 +14,7 @@ public sealed class NixModule
 {
     private readonly List<NixExpr> imports = [];
     private readonly List<NixBinding> definitions = [];
+    private readonly Dictionary<string, NixBinding> assignments = new(StringComparer.Ordinal);
     private readonly List<NixExpr> fragments = [];
     private readonly SortedSet<string> arguments = new(StringComparer.Ordinal)
         { "config", "inputs", "lib", "pkgs" };
@@ -38,6 +39,16 @@ public sealed class NixModule
 
     public NixModule Set<T>(Option<T> option, NixValue<T> value) => SetNative(option.Path, value.Expression);
 
+    /// <summary>Assign a property value. Reassigning the same property replaces its previous value in this module.</summary>
+    public void Assign<T>(Option<T> option, T value) => Assign(option, option.Value(value));
+
+    /// <summary>Assign a property value with a deferred expression or a Nix priority.</summary>
+    public void Assign<T>(Option<T> option, NixValue<T> value)
+    {
+        var binding = new NixBinding(option.Path, value.Expression);
+        assignments[string.Join('\0', binding.Path)] = binding;
+    }
+
     public NixModule SetNative(IEnumerable<string> path, NixExpr value)
     {
         definitions.Add(new NixBinding(path, value));
@@ -45,6 +56,9 @@ public sealed class NixModule
     }
 
     public NixModule Import(string relativePath) => Import(Nix.Path(relativePath));
+
+    /// <summary>Import a snapshot of another C# module as a separate Nix module.</summary>
+    public NixModule Import(NixModule module) => Import(module.Expression());
 
     public NixModule Import(NixExpr module)
     {
@@ -83,7 +97,7 @@ public sealed class NixModule
     /// <summary>Emit a module with NixOS arguments. Flakes supply <c>inputs</c> through specialArgs.</summary>
     public NixExpr Expression()
     {
-        var config = Nix.Attrs(definitions);
+        var config = Nix.Attrs(definitions.Concat(assignments.Values));
         var bindings = new List<NixBinding>();
         if (imports.Count > 0) bindings.Add(Nix.Bind("imports", Nix.List(imports)));
         if (declaredOptions is not null) bindings.Add(Nix.Bind("options", declaredOptions));

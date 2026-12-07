@@ -93,14 +93,20 @@ grep -q 'Option<bool> Enable' module/HomeManager.g.cs
 cat > module/Program.cs <<'CS'
 using NixSharp;
 using NixSharp.Generated;
-var module = new NixModule()
-    .Set(Options.Networking.HostName, "smoke")
-    .Set(Options.Networking.Firewall.AllowedTCPPorts, [22, 443])
-    .Set(Options.Environment.SystemPackages, [Packages.Git])
-    .HomeUser("alex", new NixModule()
-        .Set(HomeOptions.Home.Username, "alex")
-        .Set(HomeOptions.Home.HomeDirectory, "/home/alex")
-        .Set(HomeOptions.Programs.Git.Enable, true));
+var home = HomeConfiguration.Define(home =>
+{
+    home.Home.Username = "alex";
+    home.Home.HomeDirectory = "/home/alex";
+    home.Programs.Git.Enable = true;
+});
+var module = NixOsConfiguration.Define(config =>
+{
+    config.Networking.HostName = "smoke";
+    config.Networking.Firewall.AllowedTCPPorts = [22, 443];
+    config.Users.Accounts["alex"].IsNormalUser = true;
+    config.Environment.SystemPackages = [Packages.Git];
+    config.Module.HomeUser("alex", home);
+});
 NixOutput.Write(args, module.Expression());
 CS
 "$cli" generate --project module --output module/nixsharp.nix

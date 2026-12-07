@@ -20,6 +20,9 @@ public static partial class CatalogGenerator
         RegexOptions.CultureInvariant)]
     private static partial Regex IntegerRange();
 
+    [GeneratedRegex("""\Aone of "(?:[^"\\]|\\.)*"(?:, "(?:[^"\\]|\\.)*")*\z""", RegexOptions.CultureInvariant)]
+    private static partial Regex StringChoices();
+
     private static readonly Dictionary<string, (string Type, string Factory)> Types = new(StringComparer.Ordinal)
     {
         ["boolean"] = ("bool", "Bool"),
@@ -97,6 +100,7 @@ public static partial class CatalogGenerator
         source.Append("public static class ").Append(optionClass).Append("\n{\n");
         WriteChildren(source, root, optionClass, 1);
         source.Append("}\n\n");
+        WriteConfiguration(source, root, optionClass, home ? "HomeConfiguration" : "NixOsConfiguration");
         source.Append("/// <summary>Top-level derivations for the selected Nixpkgs system.</summary>\n");
         source.Append("public static class ").Append(packageClass).Append("\n{\n");
         var packageNames = new HashSet<string>([packageClass], StringComparer.Ordinal);
@@ -114,15 +118,11 @@ public static partial class CatalogGenerator
     private static void WriteChildren(StringBuilder source, Node node, string className, int depth)
     {
         var indent = new string(' ', depth * 4);
-        var used = new HashSet<string>([className], StringComparer.Ordinal);
         if (node.Option is { } ownOption)
-            WriteOption(source, indent, UniqueName("Value", used), ownOption);
+            WriteOption(source, indent, OptionMember(className), ownOption);
 
-        foreach (var (segment, child) in node.Children)
+        foreach (var (segment, name, child) in DescriptorChildren(node, className))
         {
-            var name = UniqueName(IsAttributeKey(segment)
-                ? (child.Children.Count == 0 ? "At" : "Entry")
-                : segment, used);
             if (child.Children.Count == 0)
             {
                 WriteOption(source, indent, name, child.Option!);
@@ -137,6 +137,118 @@ public static partial class CatalogGenerator
             WriteChildren(source, child, name, depth + 1);
             source.Append(indent).Append("}\n");
         }
+    }
+
+    private static string OptionMember(string className) => className == "Value" ? "Value2" : "Value";
+
+    private static IEnumerable<(string Segment, string Name, Node Child)> DescriptorChildren(Node node, string className)
+    {
+        var used = new HashSet<string>([className], StringComparer.Ordinal);
+        if (node.Option is not null) used.Add(OptionMember(className));
+        foreach (var (segment, child) in node.Children)
+        {
+            var name = UniqueName(IsAttributeKey(segment)
+                ? (child.Children.Count == 0 ? "At" : "Entry")
+                : segment, used);
+            yield return (segment, name, child);
+        }
+    }
+
+    private static void WriteConfiguration(StringBuilder source, Node root, string options, string configuration)
+    {
+        source.Append("/// <summary>Assign typed configuration values to a native Nix module.</summary>\n");
+        source.Append("public sealed class ").Append(configuration)
+            .Append("(global::NixSharp.NixModule? module = null)\n{\n");
+        source.Append("    public global::NixSharp.NixModule Module { get; } = module ?? new();\n\n");
+        source.Append("    public static global::NixSharp.NixModule Define(global::System.Action<")
+            .Append(configuration).Append("> configure)\n    {\n")
+            .Append("        global::System.ArgumentNullException.ThrowIfNull(configure);\n")
+            .Append("        var configuration = new ").Append(configuration).Append("();\n")
+            .Append("        configure(configuration);\n")
+            .Append("        return configuration.Module;\n    }\n\n");
+        WriteConfigurationMembers(source, root, options, "global::NixSharp.Generated." + options,
+            configuration, "", "Module", [], 1);
+        source.Append("}\n\n");
+    }
+
+    private static void WriteConfigurationMembers(StringBuilder source, Node node, string descriptorClass,
+        string descriptorPath, string className, string parentSegment, string moduleName, string[] keys, int depth)
+    {
+        var indent = new string(' ', depth * 4);
+        var used = new HashSet<string>(
+            [className, "Module", "Define", "Item", "ToString", "Equals", "GetHashCode", "GetType",
+                "ReferenceEquals", "Finalize", "MemberwiseClone"], StringComparer.Ordinal);
+        if (node.Option is { } ownOption)
+            WriteAssignment(source, indent, UniqueName("Value", used), descriptorPath + "." + OptionMember(descriptorClass),
+                ownOption, moduleName, keys);
+
+        var children = DescriptorChildren(node, descriptorClass).Select(child =>
+        {
+            var name = IsAttributeKey(child.Segment) ? ""
+                : UniqueName(child.Segment == parentSegment
+                    ? child.Segment == "users" ? "Accounts" : "Settings"
+                    : child.Segment, used);
+            return (child.Segment, Descriptor: child.Name, Name: name, child.Child);
+        }).ToArray();
+
+        var hasIndexer = false;
+        foreach (var (segment, descriptor, name, child) in children)
+        {
+            var keyed = IsAttributeKey(segment);
+            var key = "key" + (keys.Length + 1).ToString(CultureInfo.InvariantCulture);
+            var childKeys = keyed ? [.. keys, key] : keys;
+            var childPath = descriptorPath + "." + descriptor;
+            var member = name;
+            if (keyed)
+            {
+                if (hasIndexer && child.Children.Count == 0)
+                {
+                    // A second key schema needs an explicit method because its indexer signature is identical.
+                    var method = UniqueName("SetBy " + segment[1..^1], used);
+                    WriteAssignmentMethod(source, indent, method, childPath, child.Option!, moduleName, childKeys);
+                    continue;
+                }
+                member = !hasIndexer ? $"this[string {key}]"
+                    : $"{UniqueName("By " + segment[1..^1], used)}(string {key})";
+                hasIndexer = true;
+            }
+
+            if (child.Children.Count == 0)
+            {
+                WriteAssignment(source, indent, member, childPath, child.Option!, moduleName, childKeys);
+                continue;
+            }
+
+            var section = UniqueName((keyed ? descriptor : name) + "Section", used);
+            source.Append(indent).Append("public ").Append(section).Append(' ').Append(member)
+                .Append(" => new(").AppendJoin(", ", childKeys.Prepend(moduleName)).Append(");\n");
+            source.Append(indent).Append("public sealed class ").Append(section)
+                .Append("(global::NixSharp.NixModule module");
+            foreach (var parameter in childKeys) source.Append(", string ").Append(parameter);
+            source.Append(")\n").Append(indent).Append("{\n");
+            WriteConfigurationMembers(source, child, descriptor, childPath, section, segment, "module", childKeys, depth + 1);
+            source.Append(indent).Append("}\n");
+        }
+    }
+
+    private static void WriteAssignment(StringBuilder source, string indent, string member, string descriptor,
+        OptionMetadata option, string module, string[] keys)
+    {
+        var reference = keys.Length == 0 ? descriptor : $"{descriptor}({string.Join(", ", keys)})";
+        var signature = keys.Length == 0 ? descriptor : $"{descriptor}({string.Join(", ", keys.Select(_ => "string"))})";
+        source.Append(indent).Append("/// <inheritdoc cref=\"").Append(signature).Append("\"/>\n");
+        source.Append(indent).Append("public ").Append(TypeFor(option.Type)!.Type).Append(' ')
+            .Append(member).Append(" { set => ").Append(module).Append(".Assign(")
+            .Append(reference).Append(", value); }\n");
+    }
+
+    private static void WriteAssignmentMethod(StringBuilder source, string indent, string member, string descriptor,
+        OptionMetadata option, string module, string[] keys)
+    {
+        source.Append(indent).Append("public void ").Append(member).Append("(string ").Append(keys[^1])
+            .Append(", ").Append(TypeFor(option.Type)!.Type).Append(" value) => ")
+            .Append(module).Append(".Assign(").Append(descriptor).Append('(')
+            .AppendJoin(", ", keys).Append("), value);\n");
     }
 
     private static void WriteOption(StringBuilder source, string indent, string name, OptionMetadata option)
@@ -212,7 +324,8 @@ public static partial class CatalogGenerator
             return new(type.Type, path => $"{OptionTypesName}{type.Factory}({path})");
         if (description is "string without spaces" or "(optionally newline-terminated) single-line string" ||
             description.StartsWith("string matching the pattern ", StringComparison.Ordinal) ||
-            description.StartsWith("strings concatenated with \"", StringComparison.Ordinal))
+            description.StartsWith("strings concatenated with \"", StringComparison.Ordinal) ||
+            StringChoices().IsMatch(description))
             return TypeFor("string");
         if (description == "list of string, with spaces inside double quotes")
             return TypeFor("list of string");
