@@ -1,0 +1,67 @@
+name: Publish to NuGet
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nuget-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    environment: nuget
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Validate release version
+        id: version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Expected a stable version tag such as v0.1.0." >&2
+            exit 1
+          fi
+          version="${TAG#v}"
+          for project in src/NixSharp src/NixSharp.Cli; do
+            package_version="$(dotnet msbuild "$project" -nologo -p:Configuration=Release -getProperty:PackageVersion)"
+            if [[ "$package_version" != "$version" ]]; then
+              echo "$project package version ($package_version) does not match $TAG." >&2
+              exit 1
+            fi
+          done
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+      - name: Build and verify packages
+        env:
+          NIXSHARP_PACKAGE_OUTPUT: ${{ runner.temp }}/nixsharp-packages
+        run: bash tests/cli-smoke.sh
+      - name: Sign in to NuGet
+        uses: NuGet/login@v1
+        id: login
+        with:
+          user: ${{ vars.NUGET_USER }}
+      - name: Publish SDK and CLI
+        env:
+          NIXSHARP_PACKAGE_OUTPUT: ${{ runner.temp }}/nixsharp-packages
+          VERSION: ${{ steps.version.outputs.value }}
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          set -euo pipefail
+          for id in NixSharp NixSharp.Cli; do
+            dotnet nuget push "$NIXSHARP_PACKAGE_OUTPUT/$id.$VERSION.nupkg" \
+              --source https://api.nuget.org/v3/index.json --skip-duplicate
+          done

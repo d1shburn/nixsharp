@@ -6,7 +6,9 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Version>0.1.0</Version>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/d1shburn/nixsharp</PackageProjectUrl>
     <RepositoryUrl>https://github.com/d1shburn/nixsharp</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
     <Authors>NixSharp contributors</Authors>
   </PropertyGroup>
 </Project>

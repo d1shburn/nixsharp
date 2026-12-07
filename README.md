@@ -10,16 +10,18 @@ NixSharp is a .NET SDK and CLI for writing NixOS and Home Manager configurations
 - .NET 10 SDK to author and generate configurations.
 - Nix with flakes support to generate catalogs, evaluate flakes, and build configurations.
 
-## Install from source
+## Install
 
-Run these commands from the repository root in a POSIX shell.
+Install the CLI globally.
 
 ```sh
-repo="$PWD"
-dotnet pack src/NixSharp -c Release -o "$repo/artifacts/packages"
-dotnet pack src/NixSharp.Cli -c Release -o "$repo/artifacts/packages"
-dotnet tool install NixSharp.Cli --tool-path "$repo/artifacts/tools" --source "$repo/artifacts/packages"
-export PATH="$repo/artifacts/tools:$PATH"
+dotnet tool install --global NixSharp.Cli --version 0.1.0
+```
+
+For an existing .NET project, add the SDK directly.
+
+```sh
+dotnet package add NixSharp --version 0.1.0
 ```
 
 > [!NOTE]
@@ -30,9 +32,8 @@ export PATH="$repo/artifacts/tools:$PATH"
 ### Create a NixOS flake
 
 ```sh
-nixsharp init "$repo/artifacts/my-config"
-cd "$repo/artifacts/my-config"
-dotnet restore --source "$repo/artifacts/packages"
+nixsharp init my-config
+cd my-config
 nixsharp generate
 nixsharp check
 ```
@@ -72,6 +73,6 @@ nixsharp sdk x86_64-linux --flake .
 
 ### Use Home Manager or an existing NixOS configuration
 
-Use `nixsharp init --home` for a standalone profile. The [Workstations example](examples/Workstations/Program.cs) combines standalone and integrated Home Manager in a multi-host flake.
+Use `nixsharp init --home` for a standalone profile. The [Workstations example](https://github.com/d1shburn/nixsharp/blob/main/examples/Workstations/Program.cs) combines standalone and integrated Home Manager in a multi-host flake.
 
-To adopt NixSharp incrementally, use `nixsharp init --module` and generate with `nixsharp generate --output nixsharp.nix`. Add the generated file to your existing NixOS module's `imports`, as shown in the [ExistingModule example](examples/ExistingModule/configuration.nix).
+To adopt NixSharp incrementally, use `nixsharp init --module` and generate with `nixsharp generate --output nixsharp.nix`. Add the generated file to your existing NixOS module's `imports`, as shown in the [ExistingModule example](https://github.com/d1shburn/nixsharp/blob/main/examples/ExistingModule/configuration.nix).

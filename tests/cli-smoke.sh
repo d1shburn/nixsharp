@@ -5,7 +5,7 @@ repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 workspace="$(mktemp -d)"
 trap 'rm -rf -- "$workspace"' EXIT
 export NUGET_PACKAGES="$workspace/nuget"
-packages="$workspace/packages"
+packages="${NIXSHARP_PACKAGE_OUTPUT:-$workspace/packages}"
 cli="$workspace/tools/nixsharp"
 
 dotnet pack "$repo/src/NixSharp" --configuration Release --output "$packages" -m:1

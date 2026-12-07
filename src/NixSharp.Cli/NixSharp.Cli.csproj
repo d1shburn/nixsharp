@@ -4,7 +4,8 @@
     <PackAsTool>true</PackAsTool>
     <PackageId>NixSharp.Cli</PackageId>
     <ToolCommandName>nixsharp</ToolCommandName>
-    <Description>CLI for generating, checking, and building NixSharp configurations.</Description>
+    <Description>.NET global tool for generating, checking, and building NixOS and Home Manager configurations written in C#.</Description>
+    <PackageTags>nix;nixos;home-manager;flakes;configuration;dotnet-tool</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>
