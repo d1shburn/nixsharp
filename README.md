@@ -7,10 +7,37 @@ NixSharp is a .NET SDK and CLI for writing NixOS and Home Manager configurations
 
 ## Requirements
 
-- .NET 10 SDK to author and generate configurations.
-- Nix with flakes support to generate catalogs, evaluate flakes, and build configurations.
+- Nix with flakes support for the native package, catalog generation, and Nix builds.
+- .NET 10 SDK when using NuGet. The native package includes the SDK and runtime.
 
-## Install
+## Install on NixOS
+
+```sh
+nix run github:d1shburn/nixsharp
+nix profile install github:d1shburn/nixsharp
+```
+
+The package supports `x86_64-linux` and `aarch64-linux`. NixSharp configures .NET automatically when it runs.
+
+For declarative installation, add the flake input.
+
+```nix
+inputs.nixsharp.url = "github:d1shburn/nixsharp";
+```
+
+Pass `inputs` to your NixOS modules via `specialArgs`, or to your Home Manager modules via `extraSpecialArgs`. Use the following in a NixOS module.
+
+```nix
+{ inputs, pkgs, ... }: {
+  environment.systemPackages = [
+    inputs.nixsharp.packages.${pkgs.stdenv.hostPlatform.system}.default
+  ];
+}
+```
+
+Use `home.packages` for the same package in a Home Manager module. For Home Manager integrated into NixOS, pass the inputs via `home-manager.extraSpecialArgs`.
+
+## Install via NuGet
 
 Install the CLI globally.
 
@@ -25,7 +52,7 @@ dotnet package add NixSharp --version 0.1.0
 ```
 
 > [!NOTE]
-> If the tool launcher can't find .NET on NixOS, run `dotnet --list-runtimes` and set `DOTNET_ROOT` to the path before `/shared/Microsoft.NETCore.App`.
+When using the NuGet tool, ensure the .NET global tools directory is on your `PATH`. If it cannot find .NET on NixOS, run `dotnet --list-runtimes` and set `DOTNET_ROOT` to the path before `/shared/Microsoft.NETCore.App`.
 
 ## Examples
 

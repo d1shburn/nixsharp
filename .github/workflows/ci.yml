@@ -33,3 +33,19 @@ jobs:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
       - run: dotnet run --project tests/NixSharp.Tests --configuration Release -- --nix --integration
       - run: bash tests/cli-smoke.sh --nix
+
+  nix-package:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and run the native CLI
+        run: |
+          nix run . -- --help
+          nix run . -- generate --project examples/ExistingModule --output "$RUNNER_TEMP/nixsharp.nix"
+          nix eval --file "$RUNNER_TEMP/nixsharp.nix" --apply builtins.functionArgs
