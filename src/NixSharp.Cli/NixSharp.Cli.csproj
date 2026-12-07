@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PackAsTool>true</PackAsTool>
+    <PackageId>NixSharp.Cli</PackageId>
+    <ToolCommandName>nixsharp</ToolCommandName>
+    <Description>CLI for generating, checking, and building NixSharp configurations.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../NixSharp/NixSharp.csproj" />
+    <ProjectReference Include="../NixSharp.Generator/NixSharp.Generator.csproj" />
+  </ItemGroup>
+</Project>

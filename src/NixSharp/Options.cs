@@ -48,11 +48,24 @@ public static class OptionTypes
     public static Option<bool> Bool(params string[] path) => new(path, Nix.Bool);
     public static Option<string> String(params string[] path) => new(path, Nix.String);
     public static Option<long> Int(params string[] path) => new(path, Nix.Int);
+    public static Option<ushort> UInt16(params string[] path) => new(path, value => Nix.Int(value));
+
+    /// <summary>An absolute path supplied as a Nix string.</summary>
+    public static Option<string> AbsolutePath(params string[] path) => new(path, value =>
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        if (!value.StartsWith('/'))
+            throw new ArgumentException("Expected an absolute Unix path.", nameof(value));
+        return Nix.String(value);
+    });
+
     public static Option<Package> Package(params string[] path) => new(path, package => package.Expression);
     public static Option<IReadOnlyList<string>> Strings(params string[] path) =>
         new(path, values => Nix.List(values.Select(Nix.String)));
     public static Option<IReadOnlyList<Package>> Packages(params string[] path) =>
         new(path, values => Nix.List(values.Select(package => package.Expression)));
+    public static Option<IReadOnlyList<ushort>> UInt16s(params string[] path) =>
+        new(path, values => Nix.List(values.Select(value => Nix.Int(value))));
 }
 
 /// <summary>A symbolic reference to a derivation in the current package set.</summary>
@@ -103,6 +116,12 @@ public static class NixOs
 /// <summary>Home Manager options for user modules.</summary>
 public static class Home
 {
+    /// <summary>The account associated with a standalone Home Manager profile.</summary>
+    public static Option<string> UserName { get; } = OptionTypes.String("home", "username");
+
+    /// <summary>The absolute path to the standalone user's home directory.</summary>
+    public static Option<string> HomeDirectory { get; } = OptionTypes.AbsolutePath("home", "homeDirectory");
+
     /// <summary>The compatibility version for stateful Home Manager settings.</summary>
     public static Option<string> StateVersion { get; } = OptionTypes.String("home", "stateVersion");
 

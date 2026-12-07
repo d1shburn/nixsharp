@@ -5,6 +5,7 @@ public sealed class NixFlake
 {
     private readonly Dictionary<string, NixExpr> inputs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Host> hosts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, HomeProfile> profiles = new(StringComparer.Ordinal);
     private string? homeManager;
 
     public NixFlake(string nixpkgs)
@@ -38,27 +39,48 @@ public sealed class NixFlake
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentException.ThrowIfNullOrWhiteSpace(system);
-        var expressions = modules.ToArray();
-        if (expressions.Length == 0 || expressions.Any(module => module is null))
-            throw new ArgumentException("A host requires one or more modules.", nameof(modules));
-        hosts.Add(name, new Host(system, expressions, homeManager));
+        hosts.Add(name, new Host(system, CopyModules(modules), homeManager));
         return this;
     }
 
     public NixFlake AddHost(string name, string system, NixModule module, bool homeManager = false) =>
         AddHost(name, system, [module.Expression()], homeManager);
 
+    /// <summary>Add a standalone Home Manager profile with one or more native modules.</summary>
+    public NixFlake AddHome(string name, string system, IEnumerable<NixExpr> modules)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(system);
+        profiles.Add(name, new HomeProfile(system, CopyModules(modules)));
+        return this;
+    }
+
+    public NixFlake AddHome(string name, string system, NixModule module) =>
+        AddHome(name, system, [module.Expression()]);
+
     public NixExpr Expression()
     {
-        if (hosts.Count == 0) throw new InvalidOperationException("The flake requires at least one host.");
+        if (hosts.Count == 0 && profiles.Count == 0)
+            throw new InvalidOperationException("Add a NixOS host or a Home Manager profile to the flake.");
+
+        var outputs = new List<NixBinding>();
+        if (hosts.Count > 0)
+            outputs.Add(Nix.Bind("nixosConfigurations",
+                Nix.Attrs(hosts.Select(host => Nix.Bind(host.Key, HostExpression(host.Value))))));
+
+        if (profiles.Count > 0)
+        {
+            outputs.Add(Nix.Bind("homeConfigurations",
+                Nix.Attrs(profiles.Select(profile => Nix.Bind(profile.Key, HomeExpression(profile.Value))))));
+            outputs.Add(Nix.Bind("checks", Nix.Attrs(profiles.Select(profile =>
+                new NixBinding([profile.Value.System, "home-" + profile.Key],
+                    Nix.Select(NixScope.Inputs, "self", "homeConfigurations", profile.Key, "activationPackage"))))));
+        }
 
         return Nix.Attrs(
             Nix.Bind("description", Nix.String(Description)),
             Nix.Bind("inputs", Nix.Attrs(inputs.Select(input => Nix.Bind(input.Key, input.Value)))),
-            Nix.Bind("outputs", Nix.Lambda(["nixpkgs"],
-                Nix.Attrs(Nix.Bind("nixosConfigurations",
-                    Nix.Attrs(hosts.Select(host => Nix.Bind(host.Key, HostExpression(host.Value)))))),
-                variadic: true, alias: "inputs")));
+            Nix.Bind("outputs", Nix.Lambda(["nixpkgs"], Nix.Attrs(outputs), variadic: true, alias: "inputs")));
     }
 
     private NixExpr HostExpression(Host host)
@@ -66,17 +88,32 @@ public sealed class NixFlake
         var modules = host.Modules.AsEnumerable();
         if (host.UseHomeManager)
         {
-            if (homeManager is null)
-                throw new InvalidOperationException("A host opted into Home Manager without a Home Manager flake input.");
             modules = modules.Prepend(Nix.Attrs(new NixBinding(
                     ["home-manager", "extraSpecialArgs", "inputs"], NixScope.Inputs)))
-                .Prepend(Nix.Select(NixScope.Inputs, homeManager, "nixosModules", "home-manager"));
+                .Prepend(Nix.Select(HomeManagerInput(), "nixosModules", "home-manager"));
         }
 
         return Nix.Apply(Nix.Select(Nix.Var("nixpkgs"), "lib", "nixosSystem"), Nix.Attrs(
             Nix.Bind("system", Nix.String(host.System)),
             Nix.Bind("specialArgs", Nix.Attrs(Nix.Bind("inputs", NixScope.Inputs))),
             Nix.Bind("modules", Nix.List(modules))));
+    }
+
+    private NixExpr HomeExpression(HomeProfile profile) =>
+        Nix.Apply(Nix.Select(HomeManagerInput(), "lib", "homeManagerConfiguration"), Nix.Attrs(
+            Nix.Bind("pkgs", Nix.Select(Nix.Var("nixpkgs"), "legacyPackages", profile.System)),
+            Nix.Bind("extraSpecialArgs", Nix.Attrs(Nix.Bind("inputs", NixScope.Inputs))),
+            Nix.Bind("modules", Nix.List(profile.Modules))));
+
+    private NixExpr HomeManagerInput() => Nix.Select(NixScope.Inputs,
+        homeManager ?? throw new InvalidOperationException("Call WithHomeManager before generating Home Manager configurations."));
+
+    private static NixExpr[] CopyModules(IEnumerable<NixExpr> modules)
+    {
+        var expressions = modules.ToArray();
+        if (expressions.Length == 0 || expressions.Any(module => module is null))
+            throw new ArgumentException("A configuration requires one or more modules.", nameof(modules));
+        return expressions;
     }
 
     private static NixExpr InputDefinition(string url, bool followsNixpkgs)
@@ -88,4 +125,5 @@ public sealed class NixFlake
     }
 
     private sealed record Host(string System, NixExpr[] Modules, bool UseHomeManager);
+    private sealed record HomeProfile(string System, NixExpr[] Modules);
 }

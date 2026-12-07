@@ -44,6 +44,10 @@ public sealed class NixModule
         return this;
     }
 
+    /// <summary>Guard module definitions with a condition evaluated by Nix.</summary>
+    public NixModule ConfigureWhen(NixValue<bool> condition, NixExpr fragment) =>
+        Configure(MkIf(condition.Expression, fragment));
+
     /// <summary>Supply the native module's <c>options</c> attribute set.</summary>
     public NixModule DeclareOptions(NixExpr options)
     {

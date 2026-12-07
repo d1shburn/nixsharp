@@ -45,6 +45,9 @@ public static partial class Nix
     [GeneratedRegex(@"\A[a-zA-Z_][a-zA-Z0-9_'-]*\z", RegexOptions.CultureInvariant)]
     private static partial Regex IdentifierPattern();
 
+    [GeneratedRegex(@"\A(?:[a-zA-Z0-9._+\-]+/)*[a-zA-Z0-9._+\-]+\z", RegexOptions.CultureInvariant)]
+    private static partial Regex LiteralPathPattern();
+
     public static NixExpr String(string value) => new NixExpr.Text(Text(value));
     public static NixExpr Bool(bool value) => new NixExpr.Literal(value ? "true" : "false");
     public static NixExpr Int(long value) => new NixExpr.Literal(value switch
@@ -60,9 +63,22 @@ public static partial class Nix
         var entries = Copy(bindings).OrderBy(binding => RenderPath(binding.Path), StringComparer.Ordinal)
             .ToImmutableArray();
         var paths = entries.Select(binding => RenderPath(binding.Path)).ToHashSet(StringComparer.Ordinal);
-        if (entries.Length != paths.Count || entries.Any(binding =>
-            Enumerable.Range(1, binding.Path.Length - 1).Any(length => paths.Contains(RenderPath(binding.Path[..length])))))
-            throw new ArgumentException("Duplicate or overlapping attribute definitions.", nameof(bindings));
+        if (entries.Length != paths.Count)
+        {
+            var duplicate = entries.GroupBy(binding => RenderPath(binding.Path), StringComparer.Ordinal)
+                .First(group => group.Count() > 1).Key;
+            throw new ArgumentException($"Duplicate definition for '{duplicate}'.", nameof(bindings));
+        }
+
+        foreach (var binding in entries)
+        {
+            for (var length = 1; length < binding.Path.Length; length++)
+            {
+                var prefix = RenderPath(binding.Path[..length]);
+                if (paths.Contains(prefix))
+                    throw new ArgumentException($"Definition '{RenderPath(binding.Path)}' overlaps '{prefix}'.", nameof(bindings));
+            }
+        }
         return new NixExpr.Set(entries);
     }
 
@@ -101,6 +117,9 @@ public static partial class Nix
             throw new ArgumentException("Use a relative path with forward slashes.", nameof(path));
         return new NixExpr.RelativePath(Text(path));
     }
+
+    /// <summary>Import an expression from a file relative to the generated Nix file.</summary>
+    public static NixExpr Import(string path) => Apply(Var("import"), Path(path));
 
     /// <summary>Embed a trusted native Nix expression.</summary>
     public static NixExpr Raw(string code)
@@ -157,7 +176,16 @@ public static partial class Nix
                 output.Append(Quote(text.Value));
                 break;
             case NixExpr.RelativePath path:
-                output.Append("(./. + ").Append(Quote("/" + path.Value)).Append(')');
+                var relative = path.Value.StartsWith("./", StringComparison.Ordinal) ? path.Value[2..] : path.Value;
+                if (LiteralPathPattern().IsMatch(relative))
+                {
+                    if (!relative.StartsWith("../", StringComparison.Ordinal)) output.Append("./");
+                    output.Append(relative);
+                }
+                else
+                {
+                    output.Append("(./. + ").Append(Quote("/" + path.Value)).Append(')');
+                }
                 break;
             case NixExpr.Native native:
                 output.Append('(').Append(native.Code);
