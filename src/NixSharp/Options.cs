@@ -46,6 +46,7 @@ public sealed class NixValue<T>
 public static class OptionTypes
 {
     public static Option<bool> Bool(params string[] path) => new(path, Nix.Bool);
+    public static Option<NixData> Data(params string[] path) => new(path, value => value.Expression);
     public static Option<string> String(params string[] path) => new(path, Nix.String);
     public static Option<string> NonEmptyString(params string[] path) => new(path, value =>
     {
@@ -89,7 +90,11 @@ public static class OptionTypes
         new(element.Path, values =>
         {
             ArgumentNullException.ThrowIfNull(values);
-            if (values.Count == 0) throw new ArgumentException("Expected a non-empty list.", nameof(values));
+            if (values.Count == 0)
+            {
+                throw new ArgumentException("Expected a non-empty list.", nameof(values));
+            }
+
             return Nix.List(values.Select(value => element.Value(value).Expression));
         });
 
@@ -98,7 +103,10 @@ public static class OptionTypes
     {
         ArgumentNullException.ThrowIfNull(value);
         if (!value.StartsWith('/'))
+        {
             throw new ArgumentException("Expected an absolute Unix path.", nameof(value));
+        }
+
         return Nix.String(value);
     });
 
@@ -119,6 +127,10 @@ public sealed class Package
     public NixExpr Expression { get; }
 
     public static Package From(params string[] path) => new(Nix.Select(NixScope.Pkgs, path));
+
+    /// <summary>Refer to a derivation selected by a deferred Nix expression.</summary>
+    public static Package FromExpression(NixExpr expression) =>
+        new(expression ?? throw new ArgumentNullException(nameof(expression)));
 }
 
 /// <summary>Common options for bootstrapping a configuration before generating a catalog.</summary>

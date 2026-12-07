@@ -7,6 +7,8 @@ public static class NixScope
     public static NixExpr Pkgs { get; } = Nix.Var("pkgs");
     public static NixExpr Lib { get; } = Nix.Var("lib");
     public static NixExpr Inputs { get; } = Nix.Var("inputs");
+
+    public static NixExpr Input(string name, params string[] path) => Inputs.Select([name, .. path]);
 }
 
 /// <summary>Build a native module containing imports, option declarations, and deferred configuration.</summary>
@@ -38,6 +40,15 @@ public sealed class NixModule
     public NixModule Set<T>(Option<T> option, T value) => Set(option, option.Value(value));
 
     public NixModule Set<T>(Option<T> option, NixValue<T> value) => SetNative(option.Path, value.Expression);
+
+    public NixModule SetDefault<T>(Option<T> option, T value) => Set(option, option.Value(value).Default());
+
+    public NixModule SetForce<T>(Option<T> option, T value) => Set(option, option.Value(value).Force());
+
+    public NixModule SetOverride<T>(Option<T> option, long priority, T value) =>
+        Set(option, option.Value(value).Override(priority));
+
+    public NixModule SetExpression<T>(Option<T> option, NixExpr expression) => Set(option, option.Expression(expression));
 
     /// <summary>Assign a property value. Reassigning the same property replaces its previous value in this module.</summary>
     public void Assign<T>(Option<T> option, T value) => Assign(option, option.Value(value));
@@ -99,8 +110,16 @@ public sealed class NixModule
     {
         var config = Nix.Attrs(definitions.Concat(assignments.Values));
         var bindings = new List<NixBinding>();
-        if (imports.Count > 0) bindings.Add(Nix.Bind("imports", Nix.List(imports)));
-        if (declaredOptions is not null) bindings.Add(Nix.Bind("options", declaredOptions));
+        if (imports.Count > 0)
+        {
+            bindings.Add(Nix.Bind("imports", Nix.List(imports)));
+        }
+
+        if (declaredOptions is not null)
+        {
+            bindings.Add(Nix.Bind("options", declaredOptions));
+        }
+
         bindings.Add(Nix.Bind("config", fragments.Count == 0 ? config : MkMerge(fragments.Prepend(config))));
         return Nix.Lambda(arguments, Nix.Attrs(bindings), variadic: true);
     }

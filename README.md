@@ -52,7 +52,7 @@ dotnet package add NixSharp --version 0.2.0
 ```
 
 > [!NOTE]
-When using the NuGet tool, ensure the .NET global tools directory is on your `PATH`. If it cannot find .NET on NixOS, run `dotnet --list-runtimes` and set `DOTNET_ROOT` to the path before `/shared/Microsoft.NETCore.App`.
+> When using the NuGet tool, ensure the .NET global tools directory is on your `PATH`. If it cannot find .NET on NixOS, run `dotnet --list-runtimes` and set `DOTNET_ROOT` to the path before `/shared/Microsoft.NETCore.App`.
 
 ## Examples
 
@@ -124,3 +124,31 @@ var flake = new NixFlake("github:NixOS/nixpkgs/nixos-26.05")
 ```
 
 Use `homeSpecialArgs` for integrated Home Manager and `extraSpecialArgs` with `AddHome` for standalone profiles. Use `ProvideArgument` for lazy `_module.args` values that are needed after imports are resolved.
+
+### Configure keyed settings
+
+```csharp
+var home = HomeConfiguration.Define(home =>
+{
+    var kitty = home.Programs.Kitty;
+    kitty.Enable = true;
+    kitty.Settings["linux_display_server"] = "wayland";
+    kitty.Settings["hide_window_decorations"] = true;
+    kitty.Settings["window_padding_width"] = 8;
+
+    home.Programs.Librewolf.Profiles["default"].Settings["browser.startup.page"] = 3;
+    home.Home.SessionVariables["BROWSER"] = "librewolf";
+    home.Xdg.MimeApps.DefaultApplications["text/html"] = ["librewolf.desktop"];
+});
+```
+
+Mixed options accept `NixData` literals. Use `NixData.List` and `NixData.Map` for nested data, or `NixData.Deferred` for a native expression. For priorities on typed options, use `config.Module.SetDefault`, `SetForce`, or `SetOverride`.
+
+## Reproducible configuration
+
+Commit `flake.lock`, the generated Nix files, and your configuration project's `packages.lock.json`. Use `nix develop` in the NixSharp checkout for the pinned SDK and `dotnet restore --locked-mode` to verify NuGet dependencies.
+
+Update inputs with `nix flake update`, regenerate the catalogs and modules, then review the changes. In CI, repeat the same `nixsharp sdk` and `nixsharp generate` commands with `--verify` to detect stale outputs.
+
+> [!NOTE]
+> A checkout with the generated Nix files can be installed from a NixOS ISO with `nixos-install --flake` after updating its native hardware configuration. Evaluation and installation use the generated Nix and its locked inputs. .NET is needed only to author and regenerate the configuration.

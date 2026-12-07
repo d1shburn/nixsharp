@@ -9,7 +9,7 @@ internal static class Cli
     private const string Help = """
         NixSharp
           init [directory] [--module | --home]
-          generate [--project PATH] [--output FILE]
+          generate [--project PATH] [--output FILE] [--verify]
           check [--flake DIRECTORY]
           build TARGET [--home] [--flake DIRECTORY]
           rebuild TARGET [--home] [--flake DIRECTORY] [--switch]
@@ -21,10 +21,17 @@ internal static class Cli
         Home Manager profile. Rebuild uses the native tool and activates only with --switch.
         For sdk, select a locked flake to reuse its inputs. Select --configuration
         to include its custom modules, or --nixos-home to inspect integrated Home Manager.
+        Add --verify to generate or sdk to check an existing output without replacing it.
         """;
 
     public static async Task<int> Run(string[] args)
     {
+        if (args is ["--version"])
+        {
+            Console.WriteLine(typeof(NixOutput).Assembly.GetName().Version!.ToString(3));
+            return 0;
+        }
+
         if (args.Length == 0 || args is ["--help"] or ["-h"] || args.Skip(1).Contains("--help"))
         {
             Console.WriteLine(Help);
@@ -36,13 +43,13 @@ internal static class Cli
             return args[0] switch
             {
                 "init" => Init(Parse(args[1..], flags: ["--module", "--home"])),
-                "generate" => await Generate(Parse(args[1..], options: ["--project", "--output"])),
+                "generate" => await Generate(Parse(args[1..], options: ["--project", "--output"], flags: ["--verify"])),
                 "check" => await Check(Parse(args[1..], options: ["--flake"])),
                 "build" => await Build(Parse(args[1..], options: ["--flake"], flags: ["--home"])),
                 "rebuild" => await Rebuild(Parse(args[1..], options: ["--flake"], flags: ["--switch", "--home"])),
                 "sdk" => await GenerateSdk(Parse(args[1..],
                     options: ["--output", "--flake", "--home-manager", "--configuration", "--nixos-home", "--user"],
-                    flags: ["--home"])),
+                    flags: ["--home", "--verify"])),
                 _ => throw new ArgumentException($"Unknown command '{args[0]}'. Run nixsharp --help.")
             };
         }
@@ -57,7 +64,9 @@ internal static class Cli
     private static int Init(Arguments args)
     {
         if (args.Positionals.Count > 1 || (args.Has("--module") && args.Has("--home")))
+        {
             throw new ArgumentException("Usage: nixsharp init [directory] [--module | --home]");
+        }
 
         var directory = Path.GetFullPath(args.Positionals.SingleOrDefault() ?? ".");
         var module = args.Has("--module");
@@ -67,7 +76,9 @@ internal static class Cli
         foreach (var file in new[] { project, program })
         {
             if (File.Exists(file) || Directory.Exists(file))
+            {
                 throw new IOException($"'{file}' already exists. Choose a directory for the C# project.");
+            }
         }
 
         Directory.CreateDirectory(directory);
@@ -77,6 +88,7 @@ internal static class Cli
               <PropertyGroup>
                 <OutputType>Exe</OutputType>
                 <TargetFramework>net10.0</TargetFramework>
+                <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
                 <ImplicitUsings>enable</ImplicitUsings>
                 <Nullable>enable</Nullable>
               </PropertyGroup>
@@ -154,7 +166,7 @@ internal static class Cli
 
     private static async Task<int> Generate(Arguments args)
     {
-        args.RequireCount(0, "generate [--project PATH] [--output FILE]");
+        args.RequireCount(0, "generate [--project PATH] [--output FILE] [--verify]");
         var output = Path.GetFullPath(args.Get("--output", "flake.nix"));
         var generated = HasMarker(output, NixOutput.Header);
         var temporary = TemporarySibling(output);
@@ -163,12 +175,17 @@ internal static class Cli
         {
             var code = await Execute("dotnet",
                 ["run", "--project", args.Get("--project", "."), "--", temporary]);
-            if (code != 0) return code;
-            if (!HasMarker(temporary, NixOutput.Header))
-                throw new IOException("The configuration project did not write Nix code. Call NixOutput.Write(args, expression).");
+            if (code != 0)
+            {
+                return code;
+            }
 
-            Publish(temporary, output, NixOutput.Header, generated);
-            Console.WriteLine($"Generated {output}");
+            if (!HasMarker(temporary, NixOutput.Header))
+            {
+                throw new IOException("The configuration project did not write Nix code. Call NixOutput.Write(args, expression).");
+            }
+
+            FinishOutput(temporary, output, NixOutput.Header, generated, args.Has("--verify"));
             return 0;
         }
         finally
@@ -199,7 +216,9 @@ internal static class Cli
         args.RequireCount(1, "rebuild TARGET [--home] [--flake DIRECTORY] [--switch]");
         var home = args.Has("--home");
         if (!home && !OperatingSystem.IsLinux())
+        {
             throw new InvalidOperationException("nixos-rebuild requires Linux.");
+        }
 
         var target = TargetName(args.Positionals[0], home);
         return Execute(home ? "home-manager" : "nixos-rebuild",
@@ -218,11 +237,19 @@ internal static class Cli
         if (!fromConfig && (configuration is not null || nixosHome is not null)
             || fromConfig && homeRef is not null
             || nixosHome is not null && configuration is not null)
+        {
             throw new ArgumentException("Use --configuration or --nixos-home with --flake. Use --home-manager with an explicit Nixpkgs reference.");
+        }
+
         if ((nixosHome is null) != (homeUser is null))
+        {
             throw new ArgumentException("Select the integrated Home Manager configuration with --nixos-home HOST --user USER.");
+        }
+
         if (!fromConfig && args.Has("--home") && homeRef is null)
+        {
             throw new ArgumentException("Provide --home-manager with an immutable Home Manager reference.");
+        }
 
         var home = args.Has("--home") || homeRef is not null || nixosHome is not null;
         const string marker = "// <auto-generated/>";
@@ -269,14 +296,13 @@ internal static class Cli
         try
         {
             await File.WriteAllTextAsync(temporary, source);
-            Publish(temporary, output, marker, generated);
+            FinishOutput(temporary, output, marker, generated, args.Has("--verify"));
         }
         finally
         {
             File.Delete(temporary);
         }
 
-        Console.WriteLine($"Generated {output}");
         return 0;
     }
 
@@ -285,9 +311,12 @@ internal static class Cli
         if (string.IsNullOrEmpty(target)
             || target.Any(ch => !char.IsAsciiLetterOrDigit(ch) && ch is not '-' and not '_'
                 && !(home && ch is '@' or '.')))
+        {
             throw new ArgumentException(home
                 ? "A profile name may contain ASCII letters, digits, hyphens, underscores, @, and periods."
                 : "A host name may contain ASCII letters, digits, hyphens, and underscores.");
+        }
+
         return target;
     }
 
@@ -295,7 +324,10 @@ internal static class Cli
     {
         var path = Path.GetFullPath(args.Get("--flake", "."));
         if (!File.Exists(Path.Combine(path, "flake.nix")))
+        {
             throw new FileNotFoundException($"No flake.nix found in '{path}'. Run nixsharp generate first.");
+        }
+
         return "path:" + string.Join('/', path.Split('/').Select(Uri.EscapeDataString));
     }
 
@@ -304,7 +336,11 @@ internal static class Cli
         try
         {
             using var reader = File.OpenText(path);
-            if (reader.ReadLine() == marker) return true;
+            if (reader.ReadLine() == marker)
+            {
+                return true;
+            }
+
             throw new IOException($"'{path}' is not a NixSharp-generated file. Choose a different output path.");
         }
         catch (FileNotFoundException)
@@ -316,10 +352,22 @@ internal static class Cli
     private static string TemporarySibling(string output) =>
         Path.Combine(Path.GetDirectoryName(output)!, $".nixsharp-{Guid.NewGuid():N}.tmp");
 
-    private static void Publish(string temporary, string output, string marker, bool generated)
+    private static void FinishOutput(string temporary, string output, string marker, bool generated, bool verify)
     {
+        if (verify)
+        {
+            if (!generated || !File.ReadAllBytes(temporary).AsSpan().SequenceEqual(File.ReadAllBytes(output)))
+            {
+                throw new IOException($"'{output}' is missing or out of date. Regenerate it without --verify.");
+            }
+
+            Console.WriteLine($"Verified {output}");
+            return;
+        }
+
         var overwrite = generated && HasMarker(output, marker);
         File.Move(temporary, output, overwrite);
+        Console.WriteLine($"Generated {output}");
     }
 
     private static Task<int> RunNix(string[] arguments, TextWriter? output = null) =>
@@ -332,7 +380,10 @@ internal static class Cli
             UseShellExecute = false,
             RedirectStandardOutput = output is not null
         };
-        foreach (var argument in arguments) startInfo.ArgumentList.Add(argument);
+        foreach (var argument in arguments)
+        {
+            startInfo.ArgumentList.Add(argument);
+        }
 
         using var process = new Process { StartInfo = startInfo };
         try
@@ -345,11 +396,16 @@ internal static class Cli
         }
 
         if (output is not null)
+        {
             await output.WriteAsync(await process.StandardOutput.ReadToEndAsync());
+        }
 
         await process.WaitForExitAsync();
         if (process.ExitCode != 0)
+        {
             Console.Error.WriteLine($"nixsharp: {command} exited with status {process.ExitCode}.");
+        }
+
         return process.ExitCode;
     }
 
@@ -368,12 +424,20 @@ internal static class Cli
 
             var isFlag = flags?.Contains(token) == true;
             var takesValue = options?.Contains(token) == true;
-            if (!isFlag && !takesValue) throw new ArgumentException($"Unexpected option '{token}'.");
+            if (!isFlag && !takesValue)
+            {
+                throw new ArgumentException($"Unexpected option '{token}'.");
+            }
+
             if (takesValue && (i + 1 == input.Length || input[i + 1].StartsWith("--")))
+            {
                 throw new ArgumentException($"Missing value for '{token}'.");
+            }
 
             if (!values.TryAdd(token, isFlag ? "" : input[++i]))
+            {
                 throw new ArgumentException($"Option '{token}' was specified more than once.");
+            }
         }
 
         return new Arguments(positionals, values);
@@ -387,7 +451,10 @@ internal static class Cli
 
         public void RequireCount(int count, string usage)
         {
-            if (Positionals.Count != count) throw new ArgumentException("Usage: nixsharp " + usage);
+            if (Positionals.Count != count)
+            {
+                throw new ArgumentException("Usage: nixsharp " + usage);
+            }
         }
     }
 }

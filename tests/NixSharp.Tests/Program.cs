@@ -13,9 +13,14 @@ var tests = new List<(string Name, Action Run)>
 };
 
 if (args.Contains("--nix"))
+{
     tests.Add(("Native expressions evaluate with Nix", NativeExpressions));
+}
+
 if (args.Contains("--integration"))
+{
     tests.Add(("NixOS and Home Manager evaluate generated modules", SystemIntegration));
+}
 
 var failed = 0;
 foreach (var (name, run) in tests)
@@ -94,6 +99,9 @@ static void Catalog()
             {"path":["label"],"type":"null or string without spaces","description":""},
             {"path":["lines"],"type":"strings concatenated with \"\\n\"","description":""},
             {"path":["dictionary"],"type":"attribute set of (null or boolean)","description":""},
+            {"path":["mixed"],"type":"attribute set of (string or boolean or signed integer or floating point number)","description":""},
+            {"path":["mime"],"type":"attribute set of ((list of string) or ((list of string) or string) convertible to it)","description":""},
+            {"path":["dconf"],"type":"attribute set of attribute set of (GVariant value)","description":""},
             {"path":["fallback","<id>"],"type":"boolean","description":""},
             {"path":["fallback","<name>"],"type":"boolean","description":""},
             {"path":["users","<name>","enable"],"type":"boolean","description":""},
@@ -128,6 +136,9 @@ static void Catalog()
     Contains("this[string key1] => new(module, key1)", source);
     Contains("module.Assign(global::NixSharp.Generated.Options.Users.Users2.Entry.IsNormalUser(key1), value)", source);
     Contains("public bool? this[string key1] { set =>", source);
+    Contains("public global::NixSharp.NixData this[string key1] { set =>", source);
+    Contains("Options.Dconf.Entry.At(key1, key2)", source);
+    Contains("IReadOnlyList<string> this[string key1] { set =>", source);
     Contains("public void SetByName(string key1, bool value)", source);
     Contains("Limit(string key, string key2)", source);
     Contains("\"groups\", key, \"members\", key2, \"limit\"", source);
@@ -200,6 +211,29 @@ static void NativeExpressions()
     Equal(42, result.GetProperty("file").GetInt32());
     Equal(3, result.GetProperty("native").GetInt32());
     Equal(true, result.GetProperty("selected").GetBoolean());
+
+    var data = NixData.Map(new Dictionary<string, NixData>
+    {
+        ["dotted.key"] = 8,
+        ["enabled"] = true,
+        ["text"] = "${literal}",
+        ["values"] = NixData.List(-1.25, 1e100, NixData.Null)
+    });
+    workspace.Write("data.nix", Nix.Render(Nix.Attrs(
+        Nix.Bind("data", data.Expression),
+        Nix.Bind("not", Nix.Not(Nix.Bool(false))),
+        Nix.Bind("text", Nix.Interpolate(Nix.String("value"), "/${literal}")))));
+    using var dataEvaluation = JsonDocument.Parse(workspace.Nix("eval", "--json", "--file", "data.nix"));
+    var root = dataEvaluation.RootElement;
+    var values = root.GetProperty("data");
+    Equal(8, values.GetProperty("dotted.key").GetInt32());
+    Equal(true, values.GetProperty("enabled").GetBoolean());
+    Equal("${literal}", values.GetProperty("text").GetString());
+    Equal(-1.25, values.GetProperty("values")[0].GetDouble());
+    Equal(1e100, values.GetProperty("values")[1].GetDouble());
+    Equal(JsonValueKind.Null, values.GetProperty("values")[2].ValueKind);
+    Equal(true, root.GetProperty("not").GetBoolean());
+    Equal("value/${literal}", root.GetProperty("text").GetString());
 }
 
 static void SystemIntegration()
@@ -336,7 +370,10 @@ static void SystemIntegration()
                 string.Join(", ", catalog.Options.Where(option => option.Path.Contains(group))
                     .Select(option => string.Join('.', option.Path))));
         if (nixosHome is not null && !catalog.Options.Any(entry => entry.Path.SequenceEqual(customHomeOption.Path)))
+        {
             throw new Exception("Missing integrated Home Manager option declared in sharedModules.");
+        }
+
         Equal("boolean", option.Type);
         Contains(description, option.Description);
         var source = CatalogGenerator.Render(catalog);
@@ -354,13 +391,17 @@ static void SystemIntegration()
 static void Equal<T>(T expected, T actual)
 {
     if (!EqualityComparer<T>.Default.Equals(expected, actual))
+    {
         throw new Exception($"Expected '{expected}', got '{actual}'.");
+    }
 }
 
 static void Contains(string expected, string actual)
 {
     if (!actual.Contains(expected, StringComparison.Ordinal))
+    {
         throw new Exception($"Expected output to contain '{expected}'.");
+    }
 }
 
 sealed class Workspace : IDisposable
@@ -384,15 +425,19 @@ sealed class Workspace : IDisposable
             UseShellExecute = false
         };
         foreach (var argument in new[] { "--extra-experimental-features", "nix-command flakes" }.Concat(arguments))
+        {
             startInfo.ArgumentList.Add(argument);
+        }
 
         using var process = Process.Start(startInfo) ?? throw new Exception("Could not start Nix.");
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
         process.WaitForExit();
         if (process.ExitCode != 0)
+        {
             throw new Exception($"nix {string.Join(' ', arguments)} exited with {process.ExitCode}\n"
                 + stderr.GetAwaiter().GetResult());
+        }
 
         return stdout.GetAwaiter().GetResult();
     }

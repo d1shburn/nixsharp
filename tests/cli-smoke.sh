@@ -8,8 +8,9 @@ export NUGET_PACKAGES="$workspace/nuget"
 packages="${NIXSHARP_PACKAGE_OUTPUT:-$workspace/packages}"
 cli="$workspace/tools/nixsharp"
 
-dotnet pack "$repo/src/NixSharp" --configuration Release --output "$packages" -m:1
-dotnet pack "$repo/src/NixSharp.Cli" --configuration Release --output "$packages" -m:1
+dotnet restore "$repo/src/NixSharp.Cli" --locked-mode -m:1
+dotnet pack "$repo/src/NixSharp" --configuration Release --no-restore --output "$packages" -m:1
+dotnet pack "$repo/src/NixSharp.Cli" --configuration Release --no-restore --output "$packages" -m:1
 dotnet tool install NixSharp.Cli --tool-path "$workspace/tools" --source "$packages"
 export RestoreSources="$packages"
 
@@ -20,6 +21,14 @@ export RestoreSources="$packages"
 cd "$workspace"
 "$cli" generate --project system --output system/flake.nix
 cp system/flake.nix first.nix
+"$cli" generate --project system --output system/flake.nix --verify
+printf '\n# stale\n' >> system/flake.nix
+cp system/flake.nix stale.nix
+if "$cli" generate --project system --output system/flake.nix --verify; then
+  echo 'Expected verification to reject stale output' >&2
+  exit 1
+fi
+cmp stale.nix system/flake.nix
 "$cli" generate --project system --output system/flake.nix
 cmp first.nix system/flake.nix
 "$cli" generate --project module --output module/nixsharp.nix
@@ -89,6 +98,7 @@ test "$(cat result)" = built
 test "$(cat result)" = built
 "$cli" sdk x86_64-linux --flake "$fixture" --output module/Nixpkgs.g.cs
 "$cli" sdk x86_64-linux --flake "$fixture" --home --output module/HomeManager.g.cs
+"$cli" sdk x86_64-linux --flake "$fixture" --home --output module/HomeManager.g.cs --verify
 grep -q 'Option<bool> Enable' module/HomeManager.g.cs
 cat > module/Program.cs <<'CS'
 using NixSharp;
@@ -98,6 +108,11 @@ var home = HomeConfiguration.Define(home =>
     home.Home.Username = "alex";
     home.Home.HomeDirectory = "/home/alex";
     home.Programs.Git.Enable = true;
+    home.Programs.Kitty.Settings["linux_display_server"] = "wayland";
+    home.Programs.Kitty.Settings["window_padding_width"] = 8;
+    home.Programs.Librewolf.Profiles["default"].Settings["browser.startup.page"] = 3;
+    home.Home.SessionVariables["BROWSER"] = "librewolf";
+    home.Xdg.MimeApps.DefaultApplications["text/html"] = ["librewolf.desktop"];
 });
 var module = NixOsConfiguration.Define(config =>
 {

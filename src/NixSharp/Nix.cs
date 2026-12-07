@@ -19,8 +19,12 @@ public abstract record NixExpr
     internal sealed record Function(ImmutableArray<string> Parameters, bool Variadic, NixExpr Body, string? Alias) : NixExpr;
     internal sealed record NamedFunction(string Parameter, NixExpr Body) : NixExpr;
     internal sealed record Conditional(NixExpr Condition, NixExpr Then, NixExpr Else) : NixExpr;
+    internal sealed record Negation(NixExpr Operand) : NixExpr;
+    internal sealed record Interpolation(NixExpr Value, string Suffix) : NixExpr;
     internal sealed record RelativePath(string Value) : NixExpr;
     internal sealed record Native(string Code) : NixExpr;
+
+    public NixExpr Select(params string[] path) => Nix.Select(this, path);
 }
 
 public sealed class NixBinding
@@ -56,6 +60,24 @@ public static partial class Nix
         < 0 => $"({value.ToString(CultureInfo.InvariantCulture)})",
         _ => value.ToString(CultureInfo.InvariantCulture)
     });
+
+    public static NixExpr Float(double value)
+    {
+        if (!double.IsFinite(value))
+        {
+            throw new ArgumentOutOfRangeException(nameof(value), "Nix requires a finite floating point value.");
+        }
+
+        var literal = value.ToString("R", CultureInfo.InvariantCulture);
+        if (!literal.Contains('.'))
+        {
+            var exponent = literal.IndexOf('E');
+            literal = exponent < 0 ? literal + ".0" : literal.Insert(exponent, ".0");
+        }
+
+        return new NixExpr.Literal(literal.StartsWith('-') ? $"({literal})" : literal);
+    }
+
     public static NixExpr Null { get; } = new NixExpr.Literal("null");
     public static NixExpr List(params IEnumerable<NixExpr> items) => new NixExpr.Sequence(Copy(items));
     public static NixExpr Attrs(params IEnumerable<NixBinding> bindings)
@@ -76,7 +98,9 @@ public static partial class Nix
             {
                 var prefix = RenderPath(binding.Path[..length]);
                 if (paths.Contains(prefix))
+                {
                     throw new ArgumentException($"Definition '{RenderPath(binding.Path)}' overlaps '{prefix}'.", nameof(bindings));
+                }
             }
         }
         return new NixExpr.Set(entries);
@@ -94,9 +118,15 @@ public static partial class Nix
     {
         var names = parameters.Select(Identifier).ToImmutableArray();
         if (names.Distinct(StringComparer.Ordinal).Count() != names.Length)
+        {
             throw new ArgumentException("Duplicate function parameter.", nameof(parameters));
+        }
+
         if (alias is not null && names.Contains(Identifier(alias)))
+        {
             throw new ArgumentException("Alias duplicates a function parameter.", nameof(alias));
+        }
+
         return new NixExpr.Function(names, variadic, body ?? throw new ArgumentNullException(nameof(body)), alias);
     }
 
@@ -109,12 +139,22 @@ public static partial class Nix
             whenTrue ?? throw new ArgumentNullException(nameof(whenTrue)),
             whenFalse ?? throw new ArgumentNullException(nameof(whenFalse)));
 
+    public static NixExpr Not(NixExpr operand) =>
+        new NixExpr.Negation(operand ?? throw new ArgumentNullException(nameof(operand)));
+
+    /// <summary>Interpolate a deferred value followed by literal text, preserving Nix string context.</summary>
+    public static NixExpr Interpolate(NixExpr value, string suffix = "") =>
+        new NixExpr.Interpolation(value ?? throw new ArgumentNullException(nameof(value)), Text(suffix));
+
     /// <summary>A path relative to the generated Nix file, written with forward slashes.</summary>
     public static NixExpr Path(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (path.StartsWith('/') || path.Contains('\\') || path.Contains(':'))
+        {
             throw new ArgumentException("Use a relative path with forward slashes.", nameof(path));
+        }
+
         return new NixExpr.RelativePath(Text(path));
     }
 
@@ -149,7 +189,10 @@ public static partial class Nix
     {
         ArgumentNullException.ThrowIfNull(value);
         if (value.Contains('\0'))
+        {
             throw new ArgumentException("Nix source cannot contain NUL characters.", nameof(value));
+        }
+
         return value;
     }
 
@@ -172,14 +215,20 @@ public static partial class Nix
             case NixExpr.Literal literal:
                 output.Append(literal.Code);
                 break;
+
             case NixExpr.Text text:
                 output.Append(Quote(text.Value));
                 break;
+
             case NixExpr.RelativePath path:
                 var relative = path.Value.StartsWith("./", StringComparison.Ordinal) ? path.Value[2..] : path.Value;
                 if (LiteralPathPattern().IsMatch(relative))
                 {
-                    if (!relative.StartsWith("../", StringComparison.Ordinal)) output.Append("./");
+                    if (!relative.StartsWith("../", StringComparison.Ordinal))
+                    {
+                        output.Append("./");
+                    }
+
                     output.Append(relative);
                 }
                 else
@@ -187,13 +236,18 @@ public static partial class Nix
                     output.Append("(./. + ").Append(Quote("/" + path.Value)).Append(')');
                 }
                 break;
+
             case NixExpr.Native native:
                 output.Append('(').Append(native.Code);
                 // End a possible line comment before the closing parenthesis.
                 if (native.Code.Contains('#'))
+                {
                     output.Append('\n').Append(' ', depth * 2);
+                }
+
                 output.Append(')');
                 break;
+
             case NixExpr.Selection selection:
                 if (selection.Target is NixExpr.Literal literalTarget && IsIdentifier(literalTarget.Code))
                 {
@@ -207,37 +261,93 @@ public static partial class Nix
                 }
                 output.Append('.').Append(RenderPath(selection.Path));
                 break;
+
             case NixExpr.Call call:
-                if (grouped) output.Append('(');
+                if (grouped)
+                {
+                    output.Append('(');
+                }
+
                 Write(output, call.Callee, depth, grouped: true);
                 output.Append(' ');
                 Write(output, call.Argument, depth, grouped: true);
-                if (grouped) output.Append(')');
+                if (grouped)
+                {
+                    output.Append(')');
+                }
+
                 break;
+
             case NixExpr.Function function:
-                if (grouped) output.Append('(');
+                if (grouped)
+                {
+                    output.Append('(');
+                }
+
                 var parameters = function.Variadic ? function.Parameters.Add("...") : function.Parameters;
-                if (function.Alias is not null) output.Append(function.Alias).Append('@');
+                if (function.Alias is not null)
+                {
+                    output.Append(function.Alias).Append('@');
+                }
+
                 output.Append("{ ").AppendJoin(", ", parameters).Append(" }: ");
                 Write(output, function.Body, depth, grouped: false);
-                if (grouped) output.Append(')');
+                if (grouped)
+                {
+                    output.Append(')');
+                }
+
                 break;
+
             case NixExpr.NamedFunction function:
-                if (grouped) output.Append('(');
+                if (grouped)
+                {
+                    output.Append('(');
+                }
+
                 output.Append(function.Parameter).Append(": ");
                 Write(output, function.Body, depth, grouped: false);
-                if (grouped) output.Append(')');
+                if (grouped)
+                {
+                    output.Append(')');
+                }
+
                 break;
+
             case NixExpr.Conditional conditional:
-                if (grouped) output.Append('(');
+                if (grouped)
+                {
+                    output.Append('(');
+                }
+
                 output.Append("if ");
                 Write(output, conditional.Condition, depth, grouped: true);
                 output.Append(" then ");
                 Write(output, conditional.Then, depth, grouped: true);
                 output.Append(" else ");
                 Write(output, conditional.Else, depth, grouped: true);
-                if (grouped) output.Append(')');
+                if (grouped)
+                {
+                    output.Append(')');
+                }
+
                 break;
+
+
+            case NixExpr.Negation negation:
+                output.Append("(!");
+                Write(output, negation.Operand, depth, grouped: true);
+                output.Append(')');
+                break;
+
+
+            case NixExpr.Interpolation interpolation:
+                output.Append("\"${");
+                Write(output, interpolation.Value, depth, grouped: false);
+                output.Append('}').Append(Quote(interpolation.Suffix).AsSpan(1));
+                break;
+
+
             case NixExpr.Sequence list:
                 output.Append('[');
                 foreach (var item in list.Items)
@@ -245,9 +355,14 @@ public static partial class Nix
                     Indent(output, depth + 1);
                     Write(output, item, depth + 1, grouped: true);
                 }
-                if (!list.Items.IsEmpty) Indent(output, depth);
+                if (!list.Items.IsEmpty)
+                {
+                    Indent(output, depth);
+                }
+
                 output.Append(']');
                 break;
+
             case NixExpr.Set set:
                 output.Append('{');
                 foreach (var binding in set.Bindings)
@@ -257,9 +372,14 @@ public static partial class Nix
                     Write(output, binding.Value, depth + 1, grouped: false);
                     output.Append(';');
                 }
-                if (!set.Bindings.IsEmpty) Indent(output, depth);
+                if (!set.Bindings.IsEmpty)
+                {
+                    Indent(output, depth);
+                }
+
                 output.Append('}');
                 break;
+
             default:
                 throw new ArgumentException("Missing Nix expression.", nameof(expression));
         }

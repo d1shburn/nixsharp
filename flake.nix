@@ -1,7 +1,7 @@
 {
   description = "NixSharp CLI for authoring NixOS and Home Manager configurations in C#";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/d57af924f160a5084293c71c2043f058bd1cdb60";
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/dd3cfcafd3168dacca0c76edcb40f60247041ade";
 
   outputs =
     { nixpkgs, ... }:
@@ -12,6 +12,19 @@
       ];
     in
     {
+      devShells = nixpkgs.lib.genAttrs systems (
+        system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+        in
+        {
+          default = pkgs.mkShell {
+            packages = [ pkgs.dotnet-sdk_10 ];
+            DOTNET_ROOT = "${pkgs.dotnet-sdk_10}/share/dotnet";
+          };
+        }
+      );
+
       packages = nixpkgs.lib.genAttrs systems (
         system:
         let

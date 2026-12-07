@@ -9,7 +9,9 @@ public static class NixOutput
     public static void Write(string[] args, NixExpr expression)
     {
         if (args.Length != 1)
+        {
             throw new ArgumentException("Expected one argument containing the output file path.", nameof(args));
+        }
 
         File.WriteAllText(args[0], Header + "\n" + Nix.Render(expression));
     }
